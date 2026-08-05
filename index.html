@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Forge Athlete Pro v10.0 — Training Intelligence</title>
+<title>Forge Athlete Pro v10.0.1 — Pull Sync Hotfix</title>
 <meta name="theme-color" content="#070a12" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -86,10 +86,10 @@ input,select,textarea{width:100%;border:1px solid var(--line);background:var(--p
 <body>
 <div class="app" id="app">
   <aside class="side" id="side">
-    <div class="brand"><div class="logo"></div><div><h1>Forge Athlete</h1><p>training intelligence · local-first</p><p class="small muted" id="buildBadge">v10.0 Forge Athlete Pro</p></div></div>
+    <div class="brand"><div class="logo"></div><div><h1>Forge Athlete</h1><p>training intelligence · local-first</p><p class="small muted" id="buildBadge">v10.0.1 Forge Athlete Pro</p></div></div>
     <div class="notice small">Local-first. Optional two-way Google Sheets sync in Settings.</div>
     <nav class="nav" id="nav"></nav>
-    <div class="footer-note">Build: <span class="kbd">v10.0 Forge Athlete Pro</span><br>Storage key: <span class="kbd">forge_fitness_tracker_v5</span></div>
+    <div class="footer-note">Build: <span class="kbd">v10.0.1 Forge Athlete Pro</span><br>Storage key: <span class="kbd">forge_fitness_tracker_v5</span></div>
   </aside>
   <main class="main">
     <div class="topbar"><div><button class="btn mobile-menu" id="menuBtn">☰</button><h2 id="pageTitle">Dashboard</h2><div class="sub" id="pageSub">Training overview</div></div><div class="row"><span class="pill connection-badge" id="connectionBadge">Checking…</span><button class="btn" id="quickExport">Export</button><button class="btn primary" id="quickLog">Start workout</button></div></div>
@@ -102,9 +102,9 @@ input,select,textarea{width:100%;border:1px solid var(--line);background:var(--p
 (() => {
 'use strict';
 const APP_KEY = 'forge_fitness_tracker_v5';
-const APP_VERSION = 'v10.0 Forge Athlete Pro';
+const APP_VERSION = 'v10.0.1 Forge Athlete Pro';
 const REQUIRED_BACKEND_VERSION = 'v10.0';
-const APP_BUILD_DATE = '2026-07-10';
+const APP_BUILD_DATE = '2026-07-14';
 const versionBadgeEl = document.getElementById('appVersionBadge'); if(versionBadgeEl) versionBadgeEl.textContent = APP_VERSION;
 const OLD_KEYS = ['forge_fitness_tracker_v4','forge_fitness_tracker_v3','hevy_local_tracker_v2'];
 const VIEW_KEY = 'forge_active_view_v5';
@@ -130,7 +130,7 @@ const paceStr = (dist, min) => num(dist)>0 && num(min)>0 ? `${Math.floor(num(min
    Kept inside the single-file app so GitHub Pages deployment stays simple. */
 const V10_SCHEMA_VERSION = 10;
 const V10_BACKEND_VERSION = 'v10.0';
-const V10_BUILD_ID = 'forge-v10.0.0-20260710';
+const V10_BUILD_ID = 'forge-v10.0.1-20260714-pull-hotfix';
 const V10_SAFETY_PREFIX = 'forge_safety_backup_pre_v10_';
 const V10_CHANGE_COLLECTIONS = ['exercises','templates','sessions','cardio','body','goals'];
 const V10_TEMPLATE_CATEGORIES = ['Upper','Lower','Full Body','Push','Pull','Legs','Home','School Gym','Quick','Strength','Hypertrophy'];
@@ -1314,7 +1314,7 @@ function migrate(data){
   d.settings=Object.assign({theme:'dark',weightUnit:'kg',distanceUnit:'km',defaultRest:120,name:'',age:18,defaultIncrement:2.5,createdAt:nowIso(),updatedAt:'',lastBackupAt:'',deviceId:'',weeklyPlan:[],defaultTimeCap:60,cloudSync:{}},d.settings||{});
   if(!d.settings.deviceId) d.settings.deviceId='device-'+uid();
   ensureTimes(d.settings,d.settings.createdAt||'');
-  d.settings.cloudSync=Object.assign({enabled:false,auto:true,autoPull:true,incremental:true,url:'',token:'',lastSync:'',lastPush:'',lastPull:'',lastError:'',lastPullError:'',lastRemoteSavedAt:'',lastRemoteChecksum:'',lastDiagnostic:'',lastPullMethod:'',lastPushMethod:'',lastTransferBytes:0,lastDurationMs:0,lastFailedChunk:'',pending:false,pendingReason:'',backendVersion:'',cloudChars:0,cloudCounts:null,needsFullResync:false},d.settings.cloudSync||{});
+  d.settings.cloudSync=Object.assign({enabled:false,auto:true,autoPull:true,incremental:true,url:'',token:'',lastSync:'',lastPush:'',lastPull:'',lastError:'',lastPullError:'',lastRemoteSavedAt:'',lastRemoteChecksum:'',lastPullCursor:'',pullCursorVersion:0,lastDiagnostic:'',lastPullMethod:'',lastPushMethod:'',lastTransferBytes:0,lastDurationMs:0,lastFailedChunk:'',pending:false,pendingReason:'',backendVersion:'',cloudChars:0,cloudCounts:null,needsFullResync:false},d.settings.cloudSync||{});
   if(oldVersion<V10_SCHEMA_VERSION){d.settings.cloudSync.needsFullResync=true;d.settings.cloudSync.pending=true;d.settings.cloudSync.pendingReason='Schema upgraded: make one confirmed full push or pull from an existing v10 cloud backup.';}
   d.exercises=mergeSeedExercises(d.exercises||[]);
   d.templates=mergeSeedTemplates(d.templates||[]);
@@ -1593,7 +1593,7 @@ function renderPlan(){
 function renderTodayPlan(){const day=(new Date().getDay()+6)%7,p=(db.settings.weeklyPlan||[]).find(x=>x.day===day);if(!p)return'<p class="muted">No fixed plan today. Choose based on recovery and time.</p>';if(p.type==='cardio')return`<div class="notice">Cardio / run planned${p.note?' · '+esc(p.note):''}</div>`;const t=db.templates.find(x=>x.id===p.templateId);return t?`<div class="notice"><strong>${esc(t.name)}</strong><div class="small muted">~${templateMetrics(t).estimated} min${p.note?' · '+esc(p.note):''}</div><button class="btn primary" data-today-template="${t.id}">Start</button></div>`:'<p class="muted">The planned template was deleted or archived.</p>';}
 function bindPlan(){const saveBtn=$('#saveWeeklyPlan');if(saveBtn)saveBtn.onclick=()=>{const out=[];$$('[data-plan-day]').forEach(sel=>{const day=+sel.dataset.planDay,v=sel.value,n=$(`[data-plan-note="${day}"]`)?.value||'';if(v)out.push(v==='cardio'?{day,type:'cardio',note:n}:{day,type:'template',templateId:v,note:n});});db.settings.weeklyPlan=out;db.settings.defaultTimeCap=num($('#defaultTimeCap').value)||60;touchRecord(db.settings);save();showToast('Weekly plan saved');render();};$$('[data-today-template]').forEach(b=>b.onclick=()=>startWorkoutFromTemplate(b.dataset.todayTemplate));}
 function renderAbout(){
-  return `<div class="grid cols2"><div class="card"><h3>Forge Athlete Pro</h3><div class="version-hero">${esc(APP_VERSION)}</div><p class="muted">Build ${APP_BUILD_DATE} · schema ${V10_SCHEMA_VERSION} · storage <span class="kbd">${APP_KEY}</span></p><div class="row"><span class="pill good">Local-first</span><span class="pill good">Offline PWA</span><span class="pill good">Conflict-safe merge</span><span class="pill good">Incremental sync + full fallback</span></div></div><div class="card"><h3>What changed in this build</h3><div class="changelog-list"><div><strong>Training intelligence</strong><span>Improved muscle metadata, recovery/live-fatigue explanations, progression targets and template warnings.</span></div><div><strong>Workout speed</strong><span>Faster set entry, RIR, more set types, copy/undo/reorder, one-tap template starts and sticky finish.</span></div><div><strong>Search</strong><span>Word-order independent fuzzy search with abbreviations, aliases, muscle and equipment matching.</span></div><div><strong>Data safety</strong><span>Automatic pre-v10 safety copy, timestamps, soft deletes, stable-ID dedupe and safe merge.</span></div><div><strong>Sync</strong><span>Manifest checks and record-level delta sync while retaining chunked full-push and full-pull safety paths.</span></div></div></div></div><div class="card" style="margin-top:16px"><h3>Limitations</h3><p class="muted">Recovery and target scores are coaching heuristics, not medical advice. Machine weights are not directly comparable across gyms. Google Sheets remains a practical personal backend, but IndexedDB + a record database such as Postgres/Supabase is the long-term scaling path.</p></div>`;
+  return `<div class="grid cols2"><div class="card"><h3>Forge Athlete Pro</h3><div class="version-hero">${esc(APP_VERSION)}</div><p class="muted">Build ${APP_BUILD_DATE} · schema ${V10_SCHEMA_VERSION} · storage <span class="kbd">${APP_KEY}</span></p><div class="row"><span class="pill good">Local-first</span><span class="pill good">Offline PWA</span><span class="pill good">Conflict-safe merge</span><span class="pill good">Incremental sync + full fallback</span></div></div><div class="card"><h3>What changed in this build</h3><div class="changelog-list"><div><strong>Training intelligence</strong><span>Improved muscle metadata, recovery/live-fatigue explanations, progression targets and template warnings.</span></div><div><strong>Workout speed</strong><span>Faster set entry, RIR, more set types, copy/undo/reorder, one-tap template starts and sticky finish.</span></div><div><strong>Search</strong><span>Word-order independent fuzzy search with abbreviations, aliases, muscle and equipment matching.</span></div><div><strong>Data safety</strong><span>Automatic pre-v10 safety copy, timestamps, soft deletes, stable-ID dedupe and safe merge.</span></div><div><strong>Sync hotfix</strong><span>Delta pulls now use the last acknowledged cloud revision, perform a one-time full cursor repair, and automatically fall back to a full merge when the cloud changed but delta reports zero records.</span></div></div></div></div><div class="card" style="margin-top:16px"><h3>Limitations</h3><p class="muted">Recovery and target scores are coaching heuristics, not medical advice. Machine weights are not directly comparable across gyms. Google Sheets remains a practical personal backend, but IndexedDB + a record database such as Postgres/Supabase is the long-term scaling path.</p></div>`;
 }
 function renderMethods(){
   return `<div class="grid cols2"><div class="card method-card"><h3>Strength calculations</h3><p><strong>Volume</strong> = weight × reps for completed sets. Bodyweight/assisted movements are tracked by reps unless an external load is entered.</p><p><strong>Estimated 1RM</strong> uses Epley: weight × (1 + reps ÷ 30). It is most useful for roughly 2–12 reps and is not a tested max.</p><p><strong>Double progression</strong>: add reps inside the selected range first. Increase load by the exercise increment after all top-weight working sets reach the top of the range with manageable effort.</p><p><strong>Trend</strong> compares recent estimated 1RM, top set, reps and volume rather than treating one session as definitive.</p></div><div class="card method-card"><h3>Recovery and live fatigue</h3><p><strong>Recovery score</strong> starts at 100 and applies transparent penalties for same-muscle training within 24/48/72 hours, high recent volume, low sleep, high soreness/stress and very high prior RPE.</p><p><strong>Live fatigue score</strong> uses same-muscle sets and volume already completed today, total session sets, supersets and time since the muscle was last trained in the session.</p><p><strong>Final target</strong> uses the lower of recovery and live-fatigue readiness: stretch ≥90, best ≥75, safe ≥60, repeat/reduce below 60.</p><p><strong>Deload warning</strong> flags sharp 7-day volume spikes, very high set counts, repeated performance decline and poor recovery logs.</p></div><div class="card method-card"><h3>Muscle volume</h3><p>Primary muscles receive one set; secondary/overlap muscles are included in readiness context. The 28-day average is divided by four to estimate a weekly baseline. This avoids pretending that every exercise affects only one muscle.</p></div><div class="card method-card"><h3>Cardio fatigue</h3><p>Cardio minutes and average heart rate are used when available. Hard running can lower lower-body readiness, while easy cardio has a smaller effect. Because terrain, heat and devices differ, treat these as context rather than a diagnosis.</p><p class="warnbox small">These are coaching heuristics, not medical advice. Pain, unusual fatigue or health symptoms should override app recommendations.</p></div></div><div class="card method-card" style="margin-top:16px"><h3>Evidence and reference links</h3><p class="muted small">Forge uses these sources for broad principles, then applies clearly labelled personal heuristics. The sources do not validate the exact Forge readiness score.</p><div class="reference-list"><a href="https://pubmed.ncbi.nlm.nih.gov/41843416/" target="_blank" rel="noopener">ACSM 2026 position stand on resistance-training prescription</a><a href="https://pubmed.ncbi.nlm.nih.gov/26049792/" target="_blank" rel="noopener">Zourdos et al. — resistance-training RPE based on repetitions in reserve</a><a href="https://pubmed.ncbi.nlm.nih.gov/16937972/" target="_blank" rel="noopener">Reynolds et al. — limits and accuracy of submaximal 1RM prediction</a><a href="https://www.who.int/initiatives/behealthy/physical-activity" target="_blank" rel="noopener">WHO adult physical-activity recommendations</a></div></div>`;
@@ -1606,7 +1606,7 @@ function maybeAutoSync(reason){
   syncChangesToSheets(false,reason);
 }
 function cloudCfg(){
-  db.settings.cloudSync=Object.assign({enabled:false,auto:true,autoPull:true,incremental:true,url:'',token:'',lastSync:'',lastPush:'',lastPull:'',lastError:'',lastPullError:'',lastRemoteSavedAt:'',lastRemoteChecksum:'',lastDiagnostic:'',lastPullMethod:'',lastPushMethod:'',lastTransferBytes:0,lastDurationMs:0,lastFailedChunk:'',pending:false,pendingReason:'',backendVersion:'',cloudChars:0,cloudCounts:null,needsFullResync:false},db.settings.cloudSync||{});return db.settings.cloudSync;
+  db.settings.cloudSync=Object.assign({enabled:false,auto:true,autoPull:true,incremental:true,url:'',token:'',lastSync:'',lastPush:'',lastPull:'',lastError:'',lastPullError:'',lastRemoteSavedAt:'',lastRemoteChecksum:'',lastPullCursor:'',pullCursorVersion:0,lastDiagnostic:'',lastPullMethod:'',lastPushMethod:'',lastTransferBytes:0,lastDurationMs:0,lastFailedChunk:'',pending:false,pendingReason:'',backendVersion:'',cloudChars:0,cloudCounts:null,needsFullResync:false},db.settings.cloudSync||{});return db.settings.cloudSync;
 }
 function dataSummary(d){return{sessions:activeRecords(d.sessions).length,sets:activeRecords(d.sessions).reduce((a,s)=>a+sessionSets(s),0),templates:activeRecords(d.templates).length,cardio:activeRecords(d.cardio).length,body:activeRecords(d.body).length,exercises:activeRecords(d.exercises).length,tombstones:V10_CHANGE_COLLECTIONS.reduce((a,k)=>a+(d[k]||[]).filter(x=>x.deletedAt).length,0),hash:dataFingerprint(d)};}
 function dataFingerprint(d){const slim={};V10_CHANGE_COLLECTIONS.forEach(k=>slim[k]=(d[k]||[]).map(x=>[x.id,recordTimestamp(x),x.deletedAt||'']).sort());const str=JSON.stringify(slim);let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);}
@@ -1706,22 +1706,121 @@ async function syncAllToSheets(manual=false,reason='manual full backup'){
     setSyncProgress('');c.lastError='Full-backup request sent but cloud confirmation is pending: '+(err?.message||String(err));c.pending=true;c.pendingReason='Run diagnostics before retrying; local data is unchanged.';save();if(manual)alert(c.lastError+'\n\nYour local database is safe. Run Sync Diagnostics to check the cloud manifest.');
   }
 }
-async function pullDelta(c,reason){const since=c.lastPull||'';const res=await jsonp(c.url,{action:'pullDelta',token:c.token,since,reason,at:nowIso(),build:APP_VERSION},14000);if(!res?.ok)throw new Error(res?.error||'Delta pull failed');if(res.fullRequired)return null;const partial={version:V10_SCHEMA_VERSION,settings:res.settings||{},exercises:res.changes?.exercises||[],templates:res.changes?.templates||[],sessions:res.changes?.sessions||[],cardio:res.changes?.cardio||[],body:res.changes?.body||[],goals:res.changes?.goals||[],activeSession:null,_meta:{schemaVersion:V10_SCHEMA_VERSION}};return{ok:true,savedAt:res.savedAt||'',checksum:res.checksum||'',db:partial,delta:true,count:countDelta(res.changes||{})};}
-async function pullLatestFromSheets(manual=false,reason='manual'){
-  const c=cloudCfg();if(!c.url||!c.token){if(manual)alert('Add your Apps Script URL and secret token first.');return;}if(db.activeSession&&manual&&!confirm('Your active workout stays local during pull. Continue?'))return;const started=performance.now();
+async function pullDelta(c,reason){
+  // Use the last acknowledged CLOUD revision as the cursor, never the laptop's
+  // local wall-clock pull time. A workout may be created on another device
+  // before this laptop pulls, then uploaded afterwards; a local-time cursor can
+  // otherwise skip that legitimate later cloud write forever.
+  const since=c.lastPullCursor||c.lastRemoteSavedAt||'';
+  if(!since)return null;
+  const res=await jsonp(c.url,{action:'pullDelta',token:c.token,since,reason,at:nowIso(),build:APP_VERSION},14000);
+  if(!res?.ok)throw new Error(res?.error||'Delta pull failed');
+  if(res.fullRequired)return null;
+  const partial={version:V10_SCHEMA_VERSION,settings:res.settings||{},exercises:res.changes?.exercises||[],templates:res.changes?.templates||[],sessions:res.changes?.sessions||[],cardio:res.changes?.cardio||[],body:res.changes?.body||[],goals:res.changes?.goals||[],activeSession:null,_meta:{schemaVersion:V10_SCHEMA_VERSION}};
+  return{ok:true,savedAt:res.savedAt||'',checksum:res.checksum||'',db:partial,delta:true,count:countDelta(res.changes||{}),since};
+}
+async function pullLatestFromSheets(manual=false,reason='manual',forceFull=false){
+  const c=cloudCfg();
+  if(!c.url||!c.token){if(manual)alert('Add your Apps Script URL and secret token first.');return;}
+  if(db.activeSession&&manual&&!confirm('Your active workout stays local during pull. Continue?'))return;
+  const started=performance.now();
   try{
-    let manifest=null;try{manifest=await fetchManifest(c);if(manifest?.ok){c.backendVersion=manifest.backendVersion||'';c.cloudChars=num(manifest.chars);c.cloudCounts=manifest.counts||null;if(manifest.checksum&&manifest.checksum===c.lastRemoteChecksum&&!manual){c.lastPull=nowIso();c.lastPullMethod='manifest-skip';save();return;}}}catch(e){}
-    let res=null;if(c.incremental!==false&&c.lastPull){try{res=await pullDelta(c,reason);if(res)c.lastPullMethod='incremental';}catch(e){c.lastPullError='Delta fallback: '+(e?.message||String(e));}}
-    if(!res){res=await pullWithFallbacks(c,reason);c.lastPullMethod='full-'+(c.lastPullMethod||'chunked');}
-    if(!res?.ok)throw new Error(res?.error||'Apps Script returned no data.');if(!res.db){c.lastPull=nowIso();c.lastPullError='';c.lastDiagnostic='Connected but cloud backup is empty.';save();if(manual)alert('Connected, but no cloud backup exists yet. Push a full backup from your main device.');return;}
-    const info=res.delta?mergeRemoteDelta(res.db):mergeRemoteDb(res.db),cc=cloudCfg();cc.lastPull=nowIso();cc.lastPullError='';cc.lastRemoteSavedAt=res.savedAt||manifest?.savedAt||'';cc.lastRemoteChecksum=res.checksum||manifest?.checksum||cc.lastRemoteChecksum||'';cc.lastDurationMs=Math.round(performance.now()-started);cc.lastTransferBytes=res.delta?new Blob([JSON.stringify(res.db)]).size:num(manifest?.chars)||0;cc.lastDiagnostic=`Pull ok via ${cc.lastPullMethod} at ${new Date().toLocaleString()}`;if(num(manifest?.schemaVersion)>=V10_SCHEMA_VERSION)cc.needsFullResync=false;save();if(manual)showToast(res.delta?`Pulled ${res.count} changed records`:(info.changed?'Pulled and merged cloud data':'Already up to date'));if(info.changed)render();
-  }catch(err){const cc=cloudCfg();cc.lastPullError=err?.message||String(err);cc.lastDiagnostic='Pull failed at '+new Date().toLocaleString()+': '+cc.lastPullError;save();if(manual)alert('Could not pull from Sheets: '+cc.lastPullError);}
+    const priorChecksum=c.lastRemoteChecksum||'';
+    let manifest=null;
+    try{
+      manifest=await fetchManifest(c);
+      if(manifest?.ok){
+        c.backendVersion=manifest.backendVersion||'';
+        c.cloudChars=num(manifest.chars);
+        c.cloudCounts=manifest.counts||null;
+        if(manifest.checksum&&manifest.checksum===priorChecksum&&!manual&&!forceFull){
+          c.lastPull=nowIso();
+          c.lastPullCursor=manifest.savedAt||c.lastPullCursor||c.lastRemoteSavedAt||'';
+          c.pullCursorVersion=2;
+          c.lastPullMethod='manifest-skip';
+          c.lastDiagnostic='Cloud manifest unchanged; no pull needed.';
+          save();
+          return;
+        }
+      }
+    }catch(e){/* Full pull fallbacks can still work against older backends. */}
+
+    const remoteChanged=!!(manifest?.checksum&&manifest.checksum!==priorChecksum);
+    // v10.0 stored the browser's local pull time as the delta cursor. That can
+    // skip records created earlier on a phone but uploaded later. Every existing
+    // installation gets one automatic full-repair pull before delta mode resumes.
+    const cursorNeedsRepair=num(c.pullCursorVersion)<2;
+    const mustFull=forceFull||cursorNeedsRepair;
+    let res=null;
+
+    if(!mustFull&&c.incremental!==false&&(c.lastPullCursor||c.lastRemoteSavedAt)){
+      try{
+        res=await pullDelta(c,reason);
+        if(res)c.lastPullMethod='incremental';
+      }catch(e){
+        c.lastPullError='Delta fallback: '+(e?.message||String(e));
+      }
+      // A changed cloud checksum with a zero-record delta is suspicious. Prefer
+      // a merge-safe full pull rather than incorrectly declaring "up to date".
+      if(res?.delta&&res.count===0&&remoteChanged){
+        c.lastDiagnostic='Cloud changed but delta returned 0 records; using full repair pull.';
+        res=null;
+        c.lastPullMethod='delta-zero-full-repair';
+      }
+    }
+
+    if(!res){
+      if(cursorNeedsRepair)setSyncProgress('Repairing pull cursor with one safe full pull…');
+      else if(forceFull)setSyncProgress('Force-pulling complete cloud backup…');
+      res=await pullWithFallbacks(c,reason+(cursorNeedsRepair?' cursor repair':forceFull?' force full':''));
+      c.lastPullMethod=(cursorNeedsRepair?'cursor-repair-full-':forceFull?'forced-full-':'full-')+(c.lastPullMethod||'chunked');
+    }
+
+    if(!res?.ok)throw new Error(res?.error||'Apps Script returned no data.');
+    if(!res.db){
+      c.lastPull=nowIso();
+      c.lastPullError='';
+      c.lastDiagnostic='Connected but cloud backup is empty.';
+      setSyncProgress('');
+      save();
+      if(manual)alert('Connected, but no cloud backup exists yet. Push a full backup from your main device.');
+      return;
+    }
+
+    const info=res.delta?mergeRemoteDelta(res.db):mergeRemoteDb(res.db);
+    const cc=cloudCfg();
+    const cloudRevision=res.savedAt||manifest?.savedAt||cc.lastRemoteSavedAt||'';
+    cc.lastPull=nowIso(); // display/diagnostic timestamp only
+    cc.lastPullCursor=cloudRevision; // actual incremental cursor
+    cc.pullCursorVersion=2;
+    cc.lastPullError='';
+    cc.lastRemoteSavedAt=cloudRevision;
+    cc.lastRemoteChecksum=res.checksum||manifest?.checksum||cc.lastRemoteChecksum||'';
+    cc.lastDurationMs=Math.round(performance.now()-started);
+    cc.lastTransferBytes=res.delta?new Blob([JSON.stringify(res.db)]).size:num(manifest?.chars)||0;
+    cc.lastDiagnostic=`Pull ok via ${cc.lastPullMethod} at ${new Date().toLocaleString()}`;
+    if(num(manifest?.schemaVersion)>=V10_SCHEMA_VERSION)cc.needsFullResync=false;
+    setSyncProgress('');
+    save();
+    if(manual){
+      if(res.delta)showToast(`Pulled ${res.count} changed record${res.count===1?'':'s'}`);
+      else showToast(info.changed?'Pulled and safely merged full cloud data':'Full cloud check complete; already up to date');
+    }
+    if(info.changed)render();
+  }catch(err){
+    setSyncProgress('');
+    const cc=cloudCfg();
+    cc.lastPullError=err?.message||String(err);
+    cc.lastDiagnostic='Pull failed at '+new Date().toLocaleString()+': '+cc.lastPullError;
+    save();
+    if(manual)alert('Could not pull from Sheets: '+cc.lastPullError);
+  }
 }
 function pendingChangeCount(){return countDelta(changedRecordsSince(cloudCfg().lastPush||cloudCfg().lastSync||''));}
 function formatBytes(n){n=num(n);if(n<1024)return n+' B';if(n<1048576)return round(n/1024,1)+' KB';return round(n/1048576,2)+' MB';}
-function syncDiagnosticReport(){const c=cloudCfg(),sum=dataSummary(db),bytes=new Blob([JSON.stringify(db)]).size;return [`Forge ${APP_VERSION}`,`Build ${APP_BUILD_DATE}`,`Schema ${V10_SCHEMA_VERSION}`,`Device ${db.settings.deviceId}`,`Storage ${APP_KEY}`,`Local size ${formatBytes(bytes)}`,`Local counts ${sum.sessions} sessions / ${sum.sets} sets / ${sum.templates} templates / ${sum.exercises} exercises`,`Pending changes ${pendingChangeCount()}`,`Backend ${c.backendVersion||'unknown'}`,`Cloud size ${formatBytes(c.cloudChars||0)}`,`Last push ${c.lastPush||c.lastSync||'never'} (${c.lastPushMethod||'-'})`,`Last pull ${c.lastPull||'never'} (${c.lastPullMethod||'-'})`,`Last transfer ${formatBytes(c.lastTransferBytes||0)} in ${c.lastDurationMs||0}ms`,`Last push error ${c.lastError||'none'}`,`Last pull error ${c.lastPullError||'none'}`,`Failed chunk ${c.lastFailedChunk||'none'}`].join('\n');}
+function syncDiagnosticReport(){const c=cloudCfg(),sum=dataSummary(db),bytes=new Blob([JSON.stringify(db)]).size;return [`Forge ${APP_VERSION}`,`Build ${APP_BUILD_DATE}`,`Schema ${V10_SCHEMA_VERSION}`,`Device ${db.settings.deviceId}`,`Storage ${APP_KEY}`,`Local size ${formatBytes(bytes)}`,`Local counts ${sum.sessions} sessions / ${sum.sets} sets / ${sum.templates} templates / ${sum.exercises} exercises`,`Pending changes ${pendingChangeCount()}`,`Backend ${c.backendVersion||'unknown'}`,`Cloud size ${formatBytes(c.cloudChars||0)}`,`Last push ${c.lastPush||c.lastSync||'never'} (${c.lastPushMethod||'-'})`,`Last pull ${c.lastPull||'never'} (${c.lastPullMethod||'-'})`,`Pull cursor ${c.lastPullCursor||'unset'} (v${c.pullCursorVersion||0})`,`Last transfer ${formatBytes(c.lastTransferBytes||0)} in ${c.lastDurationMs||0}ms`,`Last push error ${c.lastError||'none'}`,`Last pull error ${c.lastPullError||'none'}`,`Failed chunk ${c.lastFailedChunk||'none'}`].join('\n');}
 function sheetSyncCard(){
-  const c=cloudCfg();return `<div class="card"><div class="between"><h3>Google Sheets sync</h3><span class="pill ${c.backendVersion===V10_BACKEND_VERSION?'good':'warn'}">Backend ${esc(c.backendVersion||'unknown')}</span></div><div class="notice"><strong>Local-first:</strong> every change saves instantly on this device. v10 pushes changed records by default and automatically chunks large manual full backups; chunked pull remains the restore fallback.</div>${c.needsFullResync?`<div class="warnbox"><strong>One-time sync baseline required.</strong> Push a full backup from this device if it has the newest data, or pull from a cloud backup already created by v10.</div>`:''}<div class="fields two"><div class="field"><label>Apps Script Web App URL</label><input id="syncUrl" value="${esc(c.url||'')}" placeholder="https://script.google.com/macros/s/.../exec"></div><div class="field"><label>Secret token</label><input id="syncToken" value="${esc(c.token||'')}" placeholder="same token as Apps Script"></div></div><div class="row"><label class="pill"><input id="syncEnabled" type="checkbox" ${c.enabled?'checked':''}> Enabled</label><label class="pill"><input id="syncAuto" type="checkbox" ${c.auto!==false?'checked':''}> Auto-push</label><label class="pill"><input id="syncAutoPull" type="checkbox" ${c.autoPull!==false?'checked':''}> Auto-pull</label><label class="pill"><input id="syncIncremental" type="checkbox" ${c.incremental!==false?'checked':''}> Incremental sync</label></div><div class="sync-grid small"><div><span>Pending</span><strong>${pendingChangeCount()}</strong></div><div><span>Local</span><strong>${formatBytes(new Blob([JSON.stringify(db)]).size)}</strong></div><div><span>Cloud</span><strong>${formatBytes(c.cloudChars||0)}</strong></div><div><span>Last mode</span><strong>${esc(c.lastPushMethod||c.lastPullMethod||'-')}</strong></div></div><p class="muted small">${esc(cloudSyncStatusText())}<br><span id="syncProgressStatus">${esc(syncProgressText||c.lastDiagnostic||'No diagnostic run yet.')}</span></p><div class="row"><button class="btn primary" id="saveSyncSettings">Save</button><button class="btn good" id="pushChanges">Push changes</button><button class="btn good" id="pullNow">Pull latest</button><button class="btn" id="syncNow">Push full backup</button><button class="btn warn" id="syncDiagnostics">Diagnostics</button><button class="btn" id="copyDiagnostic">Copy report</button><button class="btn" id="copyScriptHelp">Setup</button></div></div>`;
+  const c=cloudCfg();return `<div class="card"><div class="between"><h3>Google Sheets sync</h3><span class="pill ${c.backendVersion===V10_BACKEND_VERSION?'good':'warn'}">Backend ${esc(c.backendVersion||'unknown')}</span></div><div class="notice"><strong>Local-first:</strong> every change saves instantly on this device. v10 pushes changed records by default and automatically chunks large manual full backups; chunked pull remains the restore fallback.</div>${c.needsFullResync?`<div class="warnbox"><strong>One-time sync baseline required.</strong> Push a full backup from this device if it has the newest data, or pull from a cloud backup already created by v10.</div>`:''}<div class="fields two"><div class="field"><label>Apps Script Web App URL</label><input id="syncUrl" value="${esc(c.url||'')}" placeholder="https://script.google.com/macros/s/.../exec"></div><div class="field"><label>Secret token</label><input id="syncToken" value="${esc(c.token||'')}" placeholder="same token as Apps Script"></div></div><div class="row"><label class="pill"><input id="syncEnabled" type="checkbox" ${c.enabled?'checked':''}> Enabled</label><label class="pill"><input id="syncAuto" type="checkbox" ${c.auto!==false?'checked':''}> Auto-push</label><label class="pill"><input id="syncAutoPull" type="checkbox" ${c.autoPull!==false?'checked':''}> Auto-pull</label><label class="pill"><input id="syncIncremental" type="checkbox" ${c.incremental!==false?'checked':''}> Incremental sync</label></div><div class="sync-grid small"><div><span>Pending</span><strong>${pendingChangeCount()}</strong></div><div><span>Local</span><strong>${formatBytes(new Blob([JSON.stringify(db)]).size)}</strong></div><div><span>Cloud</span><strong>${formatBytes(c.cloudChars||0)}</strong></div><div><span>Last mode</span><strong>${esc(c.lastPushMethod||c.lastPullMethod||'-')}</strong></div></div><p class="muted small">${esc(cloudSyncStatusText())}<br><span id="syncProgressStatus">${esc(syncProgressText||c.lastDiagnostic||'No diagnostic run yet.')}</span></p><div class="row"><button class="btn primary" id="saveSyncSettings">Save</button><button class="btn good" id="pushChanges">Push changes</button><button class="btn good" id="pullNow">Pull latest</button><button class="btn warn" id="forceFullPull">Force full pull</button><button class="btn" id="syncNow">Push full backup</button><button class="btn warn" id="syncDiagnostics">Diagnostics</button><button class="btn" id="copyDiagnostic">Copy report</button><button class="btn" id="copyScriptHelp">Setup</button></div></div>`;
 }
 async function runSyncDiagnostics(){
   const c=currentSyncFormToConfig();if(!c.url||!c.token){alert('Add Apps Script URL and token first.');return;}const lines=[];const started=performance.now();
@@ -1738,7 +1837,7 @@ function renderSettings(){
 function bindSettings(){
   $('#exportData').onclick=exportData;$('#importData').onchange=importData;$('#wipeData').onclick=()=>{if(confirm('This permanently wipes Forge data in this browser. Export first. Continue?')&&confirm('Final confirmation: wipe local Forge data?')){localStorage.setItem('forge_safety_backup_before_wipe_'+new Date().toISOString().replace(/[:.]/g,'-'),JSON.stringify(db));localStorage.removeItem(APP_KEY);db=migrate(clone(seed));save();render();}};
   $('#saveSettings').onclick=()=>{db.settings.name=$('#setName').value;db.settings.theme=$('#setTheme').value;db.settings.weightUnit=$('#setWeightUnit').value;db.settings.defaultRest=num($('#setRest').value)||120;db.settings.defaultIncrement=num($('#setInc').value)||2.5;db.settings.defaultTimeCap=num($('#setTimeCap').value)||60;db.settings.age=num($('#setAge').value)||18;touchRecord(db.settings);save();render();};
-  const saveSync=$('#saveSyncSettings');if(saveSync)saveSync.onclick=()=>{const c=currentSyncFormToConfig();c.lastError='';c.lastPullError='';save();showToast('Sync settings saved on this device');render();};const changes=$('#pushChanges');if(changes)changes.onclick=()=>{currentSyncFormToConfig();syncChangesToSheets(true,'manual');};const full=$('#syncNow');if(full)full.onclick=()=>{currentSyncFormToConfig();syncAllToSheets(true,'manual full backup');};const pull=$('#pullNow');if(pull)pull.onclick=()=>{currentSyncFormToConfig();pullLatestFromSheets(true,'manual');};const diag=$('#syncDiagnostics');if(diag)diag.onclick=runSyncDiagnostics;const copy=$('#copyDiagnostic');if(copy)copy.onclick=async()=>{try{await navigator.clipboard.writeText(syncDiagnosticReport());showToast('Diagnostic report copied');}catch(e){showModal(`<h3>Diagnostic report</h3><textarea style="min-height:320px">${esc(syncDiagnosticReport())}</textarea><button class="btn" id="closeModal">Close</button>`);$('#closeModal').onclick=hideModal;}};
+  const saveSync=$('#saveSyncSettings');if(saveSync)saveSync.onclick=()=>{const c=currentSyncFormToConfig();c.lastError='';c.lastPullError='';save();showToast('Sync settings saved on this device');render();};const changes=$('#pushChanges');if(changes)changes.onclick=()=>{currentSyncFormToConfig();syncChangesToSheets(true,'manual');};const full=$('#syncNow');if(full)full.onclick=()=>{currentSyncFormToConfig();syncAllToSheets(true,'manual full backup');};const pull=$('#pullNow');if(pull)pull.onclick=()=>{currentSyncFormToConfig();pullLatestFromSheets(true,'manual');};const forcePull=$('#forceFullPull');if(forcePull)forcePull.onclick=()=>{currentSyncFormToConfig();pullLatestFromSheets(true,'manual force full',true);};const diag=$('#syncDiagnostics');if(diag)diag.onclick=runSyncDiagnostics;const copy=$('#copyDiagnostic');if(copy)copy.onclick=async()=>{try{await navigator.clipboard.writeText(syncDiagnosticReport());showToast('Diagnostic report copied');}catch(e){showModal(`<h3>Diagnostic report</h3><textarea style="min-height:320px">${esc(syncDiagnosticReport())}</textarea><button class="btn" id="closeModal">Close</button>`);$('#closeModal').onclick=hideModal;}};
   const exp=$('#exportDiagnostics');if(exp)exp.onclick=()=>downloadText('forge-diagnostics-'+today()+'.txt',syncDiagnosticReport(),'text/plain');const check=$('#checkAppUpdate');if(check)check.onclick=checkForAppUpdate;const help=$('#copyScriptHelp');if(help)help.onclick=()=>{showModal(`<div class="between"><h3>Google Sheets setup</h3><button class="btn" id="closeModal">Close</button></div><ol class="muted"><li>Open your Forge Google Sheet → Extensions → Apps Script.</li><li>Replace the script with the included <strong>google-apps-script.gs</strong>.</li><li>Set <strong>SECRET_TOKEN</strong> to the same private token used here.</li><li>Deploy → Manage deployments → Edit → New version → Deploy.</li><li>Run Diagnostics. Backend must show ${V10_BACKEND_VERSION}.</li><li>From the device with the latest data, press <strong>Push full backup</strong> once. Incremental sync can then handle routine changes.</li></ol><p class="warnbox small">Never upload your backup JSON or secret token to GitHub.</p>`);$('#closeModal').onclick=hideModal;};
 }
 function downloadText(name,text,type='text/plain'){const blob=new Blob([text],{type}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
