@@ -1,34 +1,17 @@
 {
-  "id": "./",
-  "name": "Forge Athlete Pro",
+  "name": "Forge Athlete OS",
   "short_name": "Forge",
-  "description": "Local-first strength, cardio, recovery, progression and workout planning tracker.",
-  "start_url": "./?build=10.0.0",
+  "description": "A calm, local-first strength training companion for workouts, progression and recovery.",
+  "id": "./",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "display_override": ["standalone", "minimal-ui"],
-  "orientation": "portrait",
-  "background_color": "#070a12",
-  "theme_color": "#070a12",
+  "orientation": "portrait-primary",
+  "background_color": "#f5f4ee",
+  "theme_color": "#214632",
   "categories": ["fitness", "health", "productivity"],
   "icons": [
-    {
-      "src": "./icon-180.png",
-      "sizes": "180x180",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "./icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    }
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ]
 }
