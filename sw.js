@@ -1,4 +1,4 @@
-const CACHE = 'forge-athlete-os-v11.0.1';
+const CACHE = 'forge-athlete-os-v11.0.1-flat1';
 const CORE = ['./', './manifest.json', './version.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {

@@ -1,0 +1,8 @@
+FORGE ATHLETE OS — GITHUB PAGES UPLOAD
+
+1. Open this folder and select every file (Ctrl+A).
+2. On GitHub, open the Forge repository and choose Add file > Upload files.
+3. Drop every selected file onto the upload page and commit to the master branch.
+4. Wait for the Pages deployment to finish, then refresh the site.
+
+This package is intentionally flat: it has no folders, and all .js/.css files must be uploaded.
