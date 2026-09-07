@@ -1,7 +1,8 @@
 {
-  "name": "Forge Athlete OS",
-  "version": "11.1.0",
-  "schemaVersion": 11,
-  "buildId": "forge-athlete-os-v11.1.0-20260828",
-  "releasedAt": "2026-08-28"
+  "version": "v10.1 Forge Athlete Pro",
+  "backendVersion": "v10.0",
+  "buildId": "forge-v10.1-20260907",
+  "buildDate": "2026-09-07",
+  "schemaVersion": 10,
+  "storageKey": "forge_fitness_tracker_v5"
 }

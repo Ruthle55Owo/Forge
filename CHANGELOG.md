@@ -1,66 +1,16 @@
-# Changelog
+# v10.1 — 7 September 2026
 
-## v10.0 Forge Athlete Pro — 2026-07-10
+Based on the recovered v10.0.1 July 14 pull-hotfix package, consistent with the August 19 backup metadata.
 
-### Training intelligence
-
-- Added structured primary/secondary muscle metadata while preserving legacy muscle strings.
-- Strengthened recovery, same-session fatigue and stacking explanations.
-- Improved best/safe/stretch/avoid target presentation.
-- Added template duration, muscle summary and order/volume warnings.
-- Added stale-exercise and most-improved views.
-
-### Exercise search and library
-
-- Added word-order-independent fuzzy search, typo tolerance, partial matching and shorthand aliases.
-- Added bodyweight, assisted and unilateral exercise handling, including optional per-side volume counting.
-- Search now includes aliases, muscles and equipment.
-- Added editable aliases, favourites, archive and do-not-recommend controls.
-- Corrected pattern classification so leg curls are hamstrings rather than biceps.
-
-### Templates and planning
-
-- Added categories, pinning, duplication, row duplication and reordering.
-- Added per-row rest, RPE, RIR, notes and superset groups.
-- Added create-from-session support, quick starts, weekly plan and time-cap mode.
-
-### Live workout
-
-- Added copy-last-workout sets, copy-set, exercise reorder, exercise replacement suggestions and undo.
-- Added RIR, set notes, exercise notes, pain/discomfort notes and more set types.
-- Added a clearer active-workout banner, live fatigue context, superset round-aware rest timing and sticky finish action.
-- Preserved auto-save/resume behavior.
-
-### Analytics and methods
-
-- Expanded session duration/density, exercise trends, PR history, muscle load and cardio summaries.
-- Expanded the Methods page with formulas, thresholds, limitations and evidence/reference links.
-
-### Data safety and migration
-
-- Added schema 10 migration with a pre-migration safety copy and one-time confirmed full-sync baseline.
-- Added consistent timestamps, device IDs and soft deletes.
-- Added stable-ID dedupe and conflict-safe merge, including nested session exercise/set merging.
-- Kept the existing localStorage key and all existing IDs.
-
-### Sync
-
-- Added manifest checks and incremental record push/pull.
-- Retained full backup and chunked pull fallbacks.
-- Added retryable chunked full push for large backups, plus chunk retry/progress and failed-chunk diagnostics for pull.
-- Added A/B atomic backup slots and a script lock in Apps Script.
-- Added post-push manifest confirmation because `no-cors` POST cannot directly expose its response.
-- Made manual full push merge-safe so a stale device cannot erase newer cloud-only records.
-- Added exact request-ID acknowledgement, frontend/backend version mismatch warnings and detailed diagnostics.
-
-### PWA
-
-- Updated cache to v10.
-- Added `version.json` and automatic stale-build warning.
-- Improved navigation/offline fallback behavior.
-
-## v9.6
-
-- Existing working two-way Google Sheets sync.
-- iPhone-safe chunked pull.
-- Smart exercise search and training-target foundations.
+- Parse set counts and rep ranges explicitly, including Unicode dashes and ×, fixed reps, and per-leg suffixes.
+- Display numeric per-set targets; preserve unknown baseline loads as unknown instead of inventing a load.
+- Support double progression, total-rep goals, fixed reps plus load, top sets plus back-offs, and manual rules.
+- Save template-specific progression rules and retain slot identity in new workouts and repeats.
+- Gate load progression on completed planned sets, effort and recovery. Keep assisted and bodyweight semantics distinct.
+- Add exercise overview, load/date/plan filters, effort history, gap-aware e1RM charts, CSV export and comparable-session review messages.
+- Add weekly rep-mix and direct muscle-set planning, method implementation guidance, and duplicate-template-row warnings.
+- Queue finished workouts durably, upload automatically, show progress and exact cloud confirmation, retain per-workout receipts, and retry interrupted requests.
+- Serialize push/pull and successive uploads; send newer edits made during an upload in the next request.
+- Add POST timeouts; retain queued data after network failure or app closure.
+- Preserve a newer local weekly plan when pulling older remote settings; avoid sending unchanged settings in routine deltas.
+- Refresh frontend/build metadata, PWA cache version and icons. Schema 10, storage key and deployed backend contract are retained.
