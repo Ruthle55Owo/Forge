@@ -1,120 +1,51 @@
-# Forge Athlete v10 test plan
+# Forge Athlete OS 11.2.0 FLAT test plan
 
-## Automated checks completed for this package
+## Automated release checks
 
-- [x] Frontend JavaScript syntax check.
-- [x] Service-worker JavaScript syntax check.
-- [x] Apps Script JavaScript syntax check.
-- [x] Apps Script nested set merge test.
-- [x] Apps Script merge-safe full push test.
-- [x] Apps Script tombstone-newest test.
-- [x] Frontend contains retryable chunked full-push/status/commit path.
-- [x] Apps Script contains chunk storage, missing-chunk status and atomic full-commit handlers.
-- [x] Load the supplied v9 backup in a DOM/localStorage test harness.
-- [x] Migrate to schema 10 without throwing.
-- [x] Preserve 200/200 exercise IDs.
-- [x] Preserve 7/7 template IDs.
-- [x] Preserve 14/14 session IDs.
-- [x] Preserve 232/232 set IDs.
-- [x] Create one pre-v10 safety backup.
-- [x] Mark a v9 upgrade as requiring one confirmed full-sync baseline.
-- [x] Render all app pages in the test harness.
-- [x] Confirm leg-curl primary classification is hamstrings and not biceps.
-- [x] Search `extension single leg`.
-- [x] Search `extention single`.
-- [x] Search `leg ext`.
-- [x] Search `ham curl`.
-- [x] Search `lat raise cable`.
-- [x] Search `rear fly`.
-- [x] Search `incl db press`.
-- [x] Search `ohp db`.
-- [x] Search `tri pushdown`.
-- [x] Search `bss`.
-- [x] Search `rdl`.
-- [x] Search `sl leg ext`.
-- [x] Search `bayesian curl`.
-- [x] Search `pull down`.
+Run `node verify-11.2.cjs` from the extracted package root. The dependency-free checks cover:
 
-Automated migration result: **200 exercises, 7 templates, 14 sessions, 232 sets preserved**.
+- `3 × 6–10`, `2–3 × 8–12`, fixed reps, per-set reps, combined top/back-off prescriptions, invalid targets and deliberate single-rep work.
+- Double, rep, load, total-rep, top-set/back-off and manual progression.
+- Missing-effort load-increase safeguards and assisted-load direction.
+- Heavy/high-rep variation identity.
+- Load, reps, volume, estimated strength, PR and improvement calculations.
+- Exclusion of high-rep e1RM and warm-up weekly-set inflation.
+- Stable-ID/data non-mutation.
+- Queue de-duplication, exact receipt matching and retry scheduling.
+- Syntax, version alignment, service-worker cache inventory, flat package layout and local asset references (release validation script).
 
-## Manual browser acceptance test
+## Laptop acceptance
 
-Run this first on a laptop copy of the GitHub Pages site, then on iPhone Safari/Home Screen.
+- [ ] Export the current production JSON backup before uploading the update.
+- [ ] Upload all files to the current GitHub Pages repository root and keep the same URL.
+- [ ] Confirm existing workouts, active workout, templates, exercises, check-ins and sync settings still appear.
+- [ ] Confirm the visible build label and `version.json` report 11.2.0 FLAT.
+- [ ] Open Coach → Progression and inspect load, reps, volume and estimated-strength metrics.
+- [ ] Change time period and variation; verify heavy and higher-rep slots remain separate.
+- [ ] Expand workout history and compare its sets with the base History page.
+- [ ] Save a different progression method for two exercises and confirm each persists after reload.
+- [ ] Confirm the live workout target reflects the saved prescription instead of `1 1 1`.
+- [ ] Confirm missing RIR/RPE prevents an automatic load increase.
+- [ ] Review plateau, recovery, weekly muscle totals and rep-range balance.
 
-### Upgrade and data
+## Offline and cloud acceptance
 
-- [ ] Export the current v9 backup before deployment.
-- [ ] Open v10 and confirm the dashboard/history/templates match the old app.
-- [ ] Confirm the suspicious empty session remains present rather than being silently removed.
-- [ ] Refresh and reopen the PWA; confirm data remains.
-- [ ] Settings shows frontend v10.0, schema 10, build date and the existing storage key.
+- [ ] Finish a workout while offline: it must save locally and show Pending upload.
+- [ ] Reload while still offline: the pending item must remain in Coach → Sync.
+- [ ] Reconnect: the item must automatically retry.
+- [ ] With a valid backend, confirm the sequence Saving locally → Uploading → Cloud confirmed.
+- [ ] Verify the completed workout exists once in Sheets.
+- [ ] Retry the same queued workout and verify the stable session ID prevents a duplicate.
+- [ ] Use an invalid token and confirm Upload failed is shown; no success claim is allowed.
+- [ ] Restore the token and use Retry pending.
+- [ ] Pull after a workout is completed on another device; confirm the existing merge adds it without removing local history or the active workout.
+- [ ] Run the existing manual full backup and confirm it still receives its exact cloud acknowledgement.
 
-### Search/library
+## Mobile/PWA acceptance
 
-- [ ] Repeat all search cases listed above in live workout, template builder, library and progress.
-- [ ] Add/edit a custom alias and confirm it becomes searchable.
-- [ ] Favourite, archive and restore an exercise.
-- [ ] Confirm archived exercises do not appear in normal pickers.
+- [ ] Reload once in mobile Safari/Chrome and reopen the installed PWA.
+- [ ] Confirm six bottom navigation items fit and Coach opens without horizontal page overflow.
+- [ ] Confirm tables scroll inside their containers.
+- [ ] Finish a test workout, background/reopen the PWA, and confirm the queue resumes.
 
-### Template builder
-
-- [ ] Create and rename a template.
-- [ ] Search and add an exercise.
-- [ ] Duplicate and reorder a row.
-- [ ] Assign superset groups A/B/C/D.
-- [ ] Set rest, target, RPE, RIR and notes.
-- [ ] Pin and duplicate the template.
-- [ ] Confirm duration, muscle summary and warnings update.
-- [ ] Delete a template and use Undo.
-
-### Live workout
-
-- [ ] Quick-start from a template.
-- [ ] Repeat the previous workout.
-- [ ] Add an exercise using fuzzy search.
-- [ ] Copy the previous set and previous workout sets.
-- [ ] Log warm-up, working, back-off, AMRAP, drop and failure sets.
-- [ ] Log RPE/RIR, set notes, exercise notes and a pain/discomfort note.
-- [ ] Replace an exercise using suggested alternatives.
-- [ ] Reorder and remove an exercise, then undo.
-- [ ] Complete a superset round and confirm the rest timer waits until both partners have a completed set.
-- [ ] Close/reopen the app and resume the unfinished workout.
-- [ ] Finish the workout and confirm it appears once in history.
-
-### Analytics/coaching
-
-- [ ] Open progression for a logged exercise.
-- [ ] Switch graph metrics.
-- [ ] Confirm best/safe/stretch/avoid targets have a plain-English reason.
-- [ ] Confirm same-muscle work earlier today changes live-fatigue context.
-- [ ] View weekly/28-day muscle load, most improved and stale exercises.
-- [ ] Add body/sleep and cardio logs and confirm readiness/cardio summaries update.
-- [ ] Test bodyweight, assisted and unilateral exercises; confirm assistance progression moves downward and optional two-side volume behaves as labelled.
-
-### Backup and offline
-
-- [ ] Export v10 JSON.
-- [ ] Import it into a separate browser profile and confirm counts/IDs.
-- [ ] Turn off networking and log a workout.
-- [ ] Refresh offline and confirm the app and active workout load.
-- [ ] Reconnect and confirm the online indicator changes.
-
-### Sync
-
-- [ ] Replace and redeploy the included Apps Script as a **new deployment version**.
-- [ ] Run diagnostics: backend must report v10.0.
-- [ ] From the device with the latest data, push one full backup and wait for confirmation.
-- [ ] With a deliberately enlarged test backup above the frontend threshold, confirm full push shows chunk progress, retries a missing chunk and commits exactly once.
-- [ ] Pull on iPhone; confirm no duplicate sessions/sets/templates/exercises.
-- [ ] Change one record on laptop and use incremental push.
-- [ ] Pull on iPhone and confirm only the change merges.
-- [ ] Change different records offline on each device; sync both and confirm both survive.
-- [ ] Delete a test record on one device; sync and confirm the soft deletion propagates.
-- [ ] Interrupt a chunked pull and confirm local data is unchanged.
-- [ ] Use a wrong token and confirm failure does not wipe data.
-- [ ] Confirm a pending/unconfirmed push is clearly reported in diagnostics.
-- [ ] Confirm the manifest `requestId` matches the exact push before the local cursor advances.
-
-## Browser-testing limitation
-
-This package was syntax-checked and exercised in a JavaScript DOM/localStorage harness. A real Safari/iPhone and deployed Apps Script round trip still require the manual acceptance steps above because this build environment cannot reproduce the user’s GitHub Pages origin, Google account deployment or iOS PWA runtime.
+No automated test contacts the user’s live Google Sheet. A real deployed round trip must be confirmed manually after installation.

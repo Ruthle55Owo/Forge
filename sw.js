@@ -1,5 +1,26 @@
-const CACHE = 'forge-athlete-os-v11.1.0';
-const CORE = ['./', './manifest.json', './version.json', './icon-192.png', './icon-512.png'];
+const CACHE = 'forge-athlete-os-v11.2.0-flat';
+const CORE = [
+  './',
+  './index.html',
+  './manifest.json',
+  './version.json',
+  './favicon.svg',
+  './icon-180.png',
+  './icon-192.png',
+  './icon-512.png',
+  './0k_vszl8jncq2.css',
+  './forge-11.2.css',
+  './forge-11.2-core.js',
+  './forge-11.2.js',
+  './0ljzk_jsdnkja.js',
+  './12zh6p.crtg10.js',
+  './0lmq5h3l.1c9l.js',
+  './turbopack-0c3f0.bmq5dav.js',
+  './0qidq65128bsn.js',
+  './0eog50~01kpo8.js',
+  './0wt75ywxvo0qo.js',
+  './0xjcz_bpnfrxn.js'
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(CORE)).then(() => self.skipWaiting()));
@@ -7,6 +28,10 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith('forge-athlete-') && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('fetch', (event) => {

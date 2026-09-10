@@ -1,8 +1,11 @@
-FORGE ATHLETE OS — GITHUB PAGES UPLOAD
+FORGE ATHLETE OS 11.2.0 FLAT — GITHUB PAGES
 
-1. Open this folder and select every file (Ctrl+A).
-2. On GitHub, open the Forge repository and choose Add file > Upload files.
-3. Drop every selected file onto the upload page and commit to the master branch.
-4. Wait for the Pages deployment to finish, then refresh the site.
+1. Export a fresh backup from the current Forge app.
+2. Extract the ZIP.
+3. Upload every extracted file directly to the EXISTING GitHub Pages repository root.
+4. Keep the same Pages URL and keep .nojekyll.
+5. Reload, reopen the installed PWA, and confirm 11.2.0 FLAT.
+6. Finish one test workout and wait for Cloud confirmed.
+7. Verify that workout appears once in the existing Google Sheet.
 
-This package is intentionally flat: it has no folders, and all .js/.css files must be uploaded.
+Do not upload the ZIP as one file and do not import an older backup to install the update.

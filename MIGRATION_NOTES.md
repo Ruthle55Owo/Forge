@@ -1,79 +1,29 @@
-# Migration notes — schema 9 to schema 10
+# Migration notes — 11.1.0 FLAT to 11.2.0 FLAT
 
-## Safety guarantees
+11.2.0 is an additive feature release. It deliberately keeps schema version 11 and does not clear or rewrite the user’s workout database.
 
-- The storage key remains **`forge_fitness_tracker_v5`**.
-- Existing exercise, template, session and set IDs are preserved.
-- Existing fields are retained for backward compatibility.
-- The first v10 migration writes a safety copy to a separate localStorage key before saving the migrated database.
-- Import creates another safety copy before merge.
-- Migration, import and pull use merge-by-ID; a failed operation never clears local data.
-- The active workout remains local during cloud pull/merge.
+## Preserved data paths
 
-## Added fields
+- IndexedDB database: `forge-athlete-os`.
+- Object store/key: `forge-state` / `primary`.
+- Legacy localStorage import key: `forge_fitness_tracker_v5`.
+- Existing fallback/emergency/safety keys from 11.1.0.
+- Stable exercise, template, session, session-exercise and set IDs.
+- Existing Sheets URL, secret token, sync timestamps and backend version details.
 
-### All syncable records
+## New additive storage
 
-- `createdAt`
-- `updatedAt`
-- `deletedAt`
-- `deviceId`
+`forge_athlete_os_extensions_v11_2` stores progression-plan preferences, the completed-workout upload queue and its local sync history. It is separate from the existing database so the base app’s migration and merge behavior remain untouched.
 
-Missing timestamps are inferred conservatively from existing session dates/start/end times or the migration time.
+## Cloud behavior
 
-### Exercise
+- Existing pull, full backup and manual sync functions are unchanged.
+- Completed workouts are sent as stable-ID session deltas.
+- Queue identity is `sessionId + session updated/end timestamp`.
+- Retries cannot create another workout record because the backend merges by stable ID.
+- A request is marked confirmed only after the manifest returns the same request ID.
+- Offline, missing-config and failed requests remain local and retryable.
 
-- `aliases: string[]`
-- `primaryMuscles: string[]`
-- `secondaryMuscles: string[]`
-- `favorite: boolean`
-- `archived: boolean`
-- `doNotRecommend: boolean`
-- `builtIn: boolean`
-- `loadMode`
-- `unilateral: boolean`
-- `countBothSides: boolean`
+## Safe upgrade
 
-The legacy `muscle` field remains intact.
-
-### Template
-
-- `category`
-- `timeCap`
-- `pinned`
-- Stable ID for each template exercise row
-- `targetRpe`
-- `targetRir`
-- Row `notes`
-- Row `order`
-
-### Session / exercise / set
-
-- Stable ID for session exercise rows
-- Session `timeCap`
-- Exercise `notes` and `painNote`
-- Set `rir` and `notes`
-- Additional set types: warm-up, working, back-off, AMRAP, drop and failure
-
-## Deletion behavior
-
-User records are soft-deleted by assigning `deletedAt`. They stay in the database long enough to sync the deletion safely. A future maintenance tool may permanently purge old tombstones after every device has synchronized.
-
-## Conflict rule
-
-1. Match by stable ID.
-2. Prefer the record with the later `deletedAt`, `updatedAt` or `createdAt` timestamp.
-3. If timestamps tie, keep the more complete record.
-4. For tied session-exercise structures, set arrays are deduplicated by set ID.
-5. Never delete a local record merely because it is absent from a remote payload.
-
-## First v10 sync baseline
-
-After upgrading a v9 local database, Forge marks sync as needing one confirmed full baseline. This prevents historical sessions whose inferred timestamps predate the old sync cursor from being skipped. Push a merge-safe full backup from the device with the newest data, or pull from a cloud backup already written by v10. Routine sync becomes incremental after that confirmation.
-
-## Backup compatibility
-
-- v9 backups can be imported directly; they migrate in memory before merge.
-- v10 exports contain the added metadata.
-- The full-backup cloud path remains available alongside incremental sync. Large full pushes use a temporary chunk store and commit only after all chunks arrive.
-- The cloud manifest records the exact `requestId`; the browser does not advance its sync cursor without matching acknowledgement.
+Export a current JSON backup, upload all 11.2.0 files to the same GitHub Pages origin, and do not import an older backup as part of installation. Keeping the same origin is required for the browser to retain its local data.

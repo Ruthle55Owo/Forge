@@ -1,16 +1,17 @@
-# v10.1 — 7 September 2026
+# Forge Athlete OS changelog
 
-Based on the recovered v10.0.1 July 14 pull-hotfix package, consistent with the August 19 backup metadata.
+## 11.2.0 FLAT — 10 September 2026
 
-- Parse set counts and rep ranges explicitly, including Unicode dashes and ×, fixed reps, and per-leg suffixes.
-- Display numeric per-set targets; preserve unknown baseline loads as unknown instead of inventing a load.
-- Support double progression, total-rep goals, fixed reps plus load, top sets plus back-offs, and manual rules.
-- Save template-specific progression rules and retain slot identity in new workouts and repeats.
-- Gate load progression on completed planned sets, effort and recovery. Keep assisted and bodyweight semantics distinct.
-- Add exercise overview, load/date/plan filters, effort history, gap-aware e1RM charts, CSV export and comparable-session review messages.
-- Add weekly rep-mix and direct muscle-set planning, method implementation guidance, and duplicate-template-row warnings.
-- Queue finished workouts durably, upload automatically, show progress and exact cloud confirmation, retain per-workout receipts, and retry interrupted requests.
-- Serialize push/pull and successive uploads; send newer edits made during an upload in the next request.
-- Add POST timeouts; retain queued data after network failure or app closure.
-- Preserve a newer local weekly plan when pulling older remote settings; avoid sending unchanged settings in routine deltas.
-- Refresh frontend/build metadata, PWA cache version and icons. Schema 10, storage key and deployed backend contract are retained.
+Feature release based on Forge Athlete OS 11.1.0 FLAT.
+
+- Added robust set-count/rep-range parsing and per-set target support; corrupt `1 1 1` targets fall back to the configured exercise range.
+- Added variation-aware exercise pages with load, reps, volume and estimated-strength trends, PRs, improvements, complete set history, filters and CSV export.
+- Added configurable double, rep, load, total-rep, top-set/back-off and manual progression methods for every exercise/variation.
+- Added conservative next-workout recommendations that require complete performance and effort evidence before raising load.
+- Added plateau, fatigue/recovery, weekly muscle-set and rep-range-balance coaching.
+- Added durable completed-workout uploads with local-save, upload, exact-receipt, pending, failure, retry and sync-history states.
+- Preserved the 11.1.0 application, schema 11, existing storage paths and Sheets pull/full-sync functions.
+
+## Historical releases
+
+The supplied package’s earlier audit and roadmap remain included as historical references.

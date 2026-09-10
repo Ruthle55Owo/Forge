@@ -1,7 +1,9 @@
 {
   "name": "Forge Athlete OS",
   "short_name": "Forge",
-  "description": "A calm, local-first strength training companion for workouts, progression and recovery.",
+  "description": "A local-first strength training companion with exercise progression, coaching and receipt-confirmed workout sync.",
+  "version": "11.2.0",
+  "build": "FLAT",
   "id": "./",
   "start_url": "./",
   "scope": "./",
