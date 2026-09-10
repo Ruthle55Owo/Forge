@@ -201,7 +201,10 @@
   }
 
   function sessionVariantKey(session, row) {
-    const target = cleanTarget(row && row.target).toLowerCase() || "unspecified";
+    const target = (cleanTarget(row && row.target).toLowerCase() || "unspecified")
+      .replace(/\s*(?:x|×)\s*/g, " × ")
+      .replace(/\s+/g, " ")
+      .trim();
     return `${session && session.templateId || "adhoc"}|${target}`;
   }
 
@@ -210,7 +213,7 @@
     return sessions
       .filter((session) => session && session.end && !session.deletedAt)
       .flatMap((session) => (session.exercises || [])
-        .filter((row) => row && row.exerciseId === exerciseId && !row.deletedAt)
+        .filter((row) => row && String(row.exerciseId) === String(exerciseId) && !row.deletedAt)
         .filter((row) => !variation || variation === "all" || sessionVariantKey(session, row) === variation)
         .map((row) => ({ session, row, variantKey: sessionVariantKey(session, row) })))
       .sort((a, b) => String(a.session.end || a.session.date).localeCompare(String(b.session.end || b.session.date)));
@@ -236,6 +239,94 @@
       backoffMax: Math.max(10, parsed.ranges[0].max),
       backoffPercent: 10,
       manualTargets: parsed.ranges.map(formatRange).join(" / ")
+    };
+  }
+
+  function recommendMethod(database, exercise, variation, prescription) {
+    const parsed = prescription || parsePrescription("", {
+      sets: 3,
+      min: number(exercise && exercise.repMin, 6),
+      max: number(exercise && exercise.repMax, 12)
+    });
+    const rangeMin = Math.max(1, number(parsed.ranges[0] && parsed.ranges[0].min, 6));
+    const rangeMax = Math.max(rangeMin, number(parsed.ranges[0] && parsed.ranges[0].max, 12));
+    const plannedSets = Math.max(1, number(parsed.minSets, 3));
+    const loadMode = String(exercise && exercise.loadMode || "external");
+    const label = String(`${exercise && exercise.name || ""} ${exercise && exercise.movement || ""}`).toLowerCase();
+    const compound = /squat|deadlift|hinge|press|row|pull[- ]?up|chin[- ]?up|dip|clean|snatch|jerk/.test(label);
+    const history = collectExerciseSessions(database, exercise && exercise.id, variation);
+    const series = exerciseSeries(database, exercise, variation, null);
+    const recent = series.slice(-4);
+    const latest = recent[recent.length - 1];
+    const first = recent[0];
+    const latestSets = latest ? latest.sets : [];
+    const firstSets = first ? first.sets : [];
+    const latestLoad = latestSets.length ? Math.max(...latestSets.map((item) => number(item.rawLoad, 0))) : 0;
+    const firstLoad = firstSets.length ? Math.max(...firstSets.map((item) => number(item.rawLoad, 0))) : 0;
+    const latestReps = latestSets.reduce((sum, item) => sum + number(item.reps, 0), 0);
+    const firstReps = firstSets.reduce((sum, item) => sum + number(item.reps, 0), 0);
+    const increment = Math.max(0, number(exercise && exercise.increment, 0));
+    const coarseStep = latestLoad > 0 && increment / latestLoad >= 0.075;
+    const plateau = detectPlateau(series);
+    const repDrop = latestSets.length > 1
+      ? number(latestSets[0].reps, 0) - number(latestSets[latestSets.length - 1].reps, 0)
+      : 0;
+    let method = "double";
+    let reason = "A moderate rep range fits double progression: build repetitions first, then change load after the whole range is earned.";
+
+    if (loadMode === "reps" || loadMode === "timed") {
+      method = plannedSets >= 3 ? "total" : "rep";
+      reason = loadMode === "timed"
+        ? "This is time-based, so progressing total work is more meaningful than inventing an external-load increase."
+        : "This movement is tracked mainly by repetitions, so rep-based progression fits the data that can actually be measured.";
+    } else if (rangeMax <= 6) {
+      method = compound && plannedSets >= 3 && repDrop >= 2 ? "topback" : "load";
+      reason = method === "topback"
+        ? "This is low-rep compound work with a clear set-to-set drop, so one priority set plus controlled back-offs is the better practical fit."
+        : "This is low-rep strength work, where load specificity matters; progress load only after the fixed reps and effort target are met.";
+    } else if (rangeMin >= 12) {
+      method = plannedSets >= 3 ? "total" : "rep";
+      reason = method === "total"
+        ? "This is higher-rep work across several sets, so total reps avoid forcing a large load jump because one set briefly peaks."
+        : "This is higher-rep work with few sets, so steady-load rep progression is simple and measurable.";
+    }
+
+    if (recent.length >= 3) {
+      const loadMoved = latestLoad > firstLoad + 0.001;
+      const repsMoved = latestReps > firstReps;
+      if (plateau.level !== "good" && plateau.level !== "none") {
+        if (rangeMax <= 6 && compound && plannedSets >= 3) {
+          method = "topback";
+          reason = "Recent comparable performance is flat on low-rep compound work. Separating a priority top set from back-off volume may make the next progression step easier to manage.";
+        } else if (plannedSets >= 3) {
+          method = "total";
+          reason = "Recent comparable performance is flat. A total-rep goal gives several small ways to progress without forcing a premature load increase.";
+        } else {
+          method = "rep";
+          reason = "Recent comparable performance is flat and the exercise has few sets. Hold load and make the smallest measurable change: one additional rep.";
+        }
+      } else if (loadMoved && !repsMoved && rangeMax <= 8) {
+        method = "load";
+        reason = "Your recent data already shows load rising while repetitions remain stable in a lower rep range, so load progression matches how this movement is advancing.";
+      } else if (!loadMoved && repsMoved) {
+        method = rangeMin >= 12 || coarseStep ? "rep" : "double";
+        reason = method === "rep"
+          ? "Your recent data shows progress through repetitions while load stays stable; keep using that measurable route instead of forcing a coarse load jump."
+          : "Your recent data shows repetitions improving at a stable load, which is the first phase of double progression.";
+      }
+    }
+
+    if (coarseStep && method === "load" && rangeMax > 6) {
+      method = "double";
+      reason = "The available load increment is large relative to the current load, so earning the rep range before increasing weight is the safer progression step.";
+    }
+
+    return {
+      method,
+      confidence: history.length >= 4 ? "high" : history.length >= 2 ? "medium" : "starting",
+      sessions: history.length,
+      reason,
+      evidence: "Research supports both repetition and load progression; Forge chooses between them using rep-range specificity, exercise structure, increment size and your recent comparable sessions."
     };
   }
 
@@ -479,6 +570,129 @@
     return { level: "good", title: "Progress is moving", detail: "Recent matching workouts do not meet the stall threshold." };
   }
 
+  function median(values) {
+    const sorted = (Array.isArray(values) ? values : [])
+      .map((value) => Number(value))
+      .filter((value) => Number.isFinite(value))
+      .sort((a, b) => a - b);
+    if (!sorted.length) return null;
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  }
+
+  function plausibleSetInterval(seconds) {
+    const value = Number(seconds);
+    return Number.isFinite(value) && value >= 10 && value <= 1800;
+  }
+
+  function sessionSetTimeline(session) {
+    if (!session) return [];
+    const entries = (session.exercises || []).flatMap((row) => (row.sets || [])
+      .filter((set) => set && set.done && !set.deletedAt && set.completedAt)
+      .map((set) => ({
+        exerciseId: row.exerciseId,
+        rowId: row.id,
+        groupId: row.groupId || "",
+        setId: set.id,
+        completedAt: set.completedAt,
+        at: new Date(set.completedAt).getTime(),
+        type: set.type || "working"
+      })))
+      .filter((entry) => Number.isFinite(entry.at))
+      .sort((a, b) => a.at - b.at);
+    let previousAt = new Date(session.start || 0).getTime();
+    const timed = [];
+    entries.forEach((entry) => {
+      const interval = Number.isFinite(previousAt) ? Math.round((entry.at - previousAt) / 1000) : null;
+      previousAt = entry.at;
+      const previous = timed[timed.length - 1];
+      const sharedSuperset = !!entry.groupId && previous && previous.groupId === entry.groupId && interval >= 0 && interval < 10;
+      timed.push({
+        ...entry,
+        durationSeconds: sharedSuperset ? previous.durationSeconds : plausibleSetInterval(interval) ? interval : null,
+        sharedSuperset
+      });
+    });
+    return timed;
+  }
+
+  function sessionExerciseDurations(session) {
+    const result = {};
+    const timeline = sessionSetTimeline(session);
+    timeline.forEach((entry) => {
+      const key = String(entry.exerciseId);
+      if (!result[key]) result[key] = { seconds: 0, measuredSets: 0, completedSets: 0, source: "measured" };
+      result[key].completedSets += 1;
+      if (entry.durationSeconds !== null) {
+        result[key].seconds += entry.durationSeconds;
+        result[key].measuredSets += 1;
+      }
+    });
+    (session && session.exercises || []).forEach((row) => {
+      const key = String(row.exerciseId);
+      const completedSets = (row.sets || []).filter((set) => set && set.done && !set.deletedAt).length;
+      if (!result[key]) result[key] = { seconds: 0, measuredSets: 0, completedSets, source: "measured" };
+      else result[key].completedSets = Math.max(result[key].completedSets, completedSets);
+    });
+
+    const hasMeasured = Object.values(result).some((entry) => entry.measuredSets > 0);
+    const start = new Date(session && session.start || 0).getTime();
+    const end = new Date(session && session.end || 0).getTime();
+    const totalSeconds = Math.round((end - start) / 1000);
+    const totalSets = Object.values(result).reduce((sum, entry) => sum + entry.completedSets, 0);
+    if (!hasMeasured && session && session.end && totalSets && plausibleSetInterval(totalSeconds / Math.max(1, totalSets))) {
+      Object.values(result).forEach((entry) => {
+        entry.seconds = Math.round(totalSeconds * entry.completedSets / totalSets);
+        entry.source = "session estimate";
+      });
+    }
+    return result;
+  }
+
+  function historicalExerciseSeconds(database, exerciseId) {
+    const samples = (database && database.sessions || [])
+      .filter((session) => session && session.end && !session.deletedAt)
+      .map((session) => sessionExerciseDurations(session)[String(exerciseId)])
+      .filter((entry) => entry && entry.seconds >= 30 && entry.seconds <= 7200)
+      .slice(-8)
+      .map((entry) => entry.seconds);
+    return { seconds: median(samples), samples: samples.length };
+  }
+
+  function estimateTemplateMinutes(database, template) {
+    const rows = (template && template.exercises || []).filter((row) => row && !row.deletedAt);
+    const fallbackMinutes = Math.max(5, number(template && template.timeCap, number(database && database.settings && database.settings.defaultTimeCap, 60)));
+    if (!rows.length) return { minutes: fallbackMinutes, coverage: 0, source: "template cap" };
+    const totalSets = rows.reduce((sum, row) => sum + parsePrescription(row.target, { sets: (row.setTypes || []).length || 3, min: 6, max: 12 }).minSets, 0);
+    const fallbackPerSet = fallbackMinutes * 60 / Math.max(1, totalSets);
+    let covered = 0;
+    const estimates = rows.map((row) => {
+      const sample = historicalExerciseSeconds(database, row.exerciseId);
+      const sets = parsePrescription(row.target, { sets: (row.setTypes || []).length || 3, min: 6, max: 12 }).minSets;
+      if (sample.seconds !== null) {
+        covered += 1;
+        return { groupId: row.groupId || "", seconds: sample.seconds };
+      }
+      return { groupId: row.groupId || "", seconds: fallbackPerSet * sets };
+    });
+    const grouped = new Map();
+    let seconds = 0;
+    estimates.forEach((entry) => {
+      if (!entry.groupId) {
+        seconds += entry.seconds;
+        return;
+      }
+      grouped.set(entry.groupId, Math.max(grouped.get(entry.groupId) || 0, entry.seconds));
+    });
+    grouped.forEach((value) => { seconds += value; });
+    const rounded = Math.max(5, Math.min(240, Math.round(seconds / 300) * 5));
+    return {
+      minutes: rounded,
+      coverage: covered / rows.length,
+      source: covered ? "personal history" : "template cap"
+    };
+  }
+
   function weeklyBalance(database, now) {
     const end = now ? new Date(now).getTime() : Date.now();
     const cutoff = end - 7 * 86400000;
@@ -536,11 +750,18 @@
     sessionVariantKey,
     collectExerciseSessions,
     planDefaults,
+    recommendMethod,
     recommendProgression,
     exerciseSeries,
     personalRecords,
     improvementSummary,
     detectPlateau,
+    median,
+    plausibleSetInterval,
+    sessionSetTimeline,
+    sessionExerciseDurations,
+    historicalExerciseSeconds,
+    estimateTemplateMinutes,
     weeklyBalance,
     upsertQueue,
     receiptMatches,

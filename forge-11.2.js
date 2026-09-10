@@ -29,6 +29,10 @@
     return {
       version: Core.VERSION,
       plans: {},
+      timing: {
+        supersetStarts: {},
+        supersetRounds: []
+      },
       sync: {
         queue: [],
         history: [],
@@ -62,6 +66,12 @@
     return {
       version: Core.VERSION,
       plans: saved.plans && typeof saved.plans === "object" ? saved.plans : {},
+      timing: {
+        ...fresh.timing,
+        ...(saved.timing || {}),
+        supersetStarts: saved.timing && typeof saved.timing.supersetStarts === "object" ? saved.timing.supersetStarts : {},
+        supersetRounds: Array.isArray(saved.timing && saved.timing.supersetRounds) ? saved.timing.supersetRounds : []
+      },
       sync: {
         ...fresh.sync,
         ...(saved.sync || {}),
@@ -109,6 +119,14 @@
     const hours = Math.round(minutes / 60);
     if (hours < 48) return `${hours}h ago`;
     return `${Math.round(hours / 24)}d ago`;
+  }
+
+  function formatDurationSeconds(value) {
+    const seconds = Math.max(0, Math.round(Number(value) || 0));
+    if (!seconds) return "—";
+    const minutes = Math.floor(seconds / 60);
+    const remainder = seconds % 60;
+    return minutes ? `${minutes}m ${String(remainder).padStart(2, "0")}s` : `${remainder}s`;
   }
 
   function uid(prefix) {
@@ -175,8 +193,8 @@
       variants.set(variantKey, label);
     });
     (state.database.templates || []).filter((template) => !template.deletedAt).forEach((template) => {
-      (template.exercises || []).filter((row) => row.exerciseId === exercise.id && !row.deletedAt).forEach((row) => {
-        variants.set(`${template.id}|${String(row.target || "unspecified").trim().toLowerCase()}`, `${template.name} · ${row.target || "unspecified target"}`);
+      (template.exercises || []).filter((row) => String(row.exerciseId) === String(exercise.id) && !row.deletedAt).forEach((row) => {
+        variants.set(Core.sessionVariantKey({ templateId: template.id }, row), `${template.name} · ${row.target || "unspecified target"}`);
       });
     });
     return [...variants.entries()].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
@@ -190,8 +208,21 @@
   }
 
   function parsedFor(exercise, variation, plannedSets) {
-    return Core.parsePrescription(targetFromVariation(variation), {
-      sets: plannedSets || 3,
+    let target = targetFromVariation(variation);
+    let inferredSets = plannedSets || 3;
+    if (!target) {
+      const history = Core.collectExerciseSessions(state.database, exercise.id, "all");
+      const latest = history[history.length - 1];
+      const templateRow = (state.database.templates || []).filter((template) => !template.deletedAt)
+        .flatMap((template) => (template.exercises || []).filter((row) => !row.deletedAt && String(row.exerciseId) === String(exercise.id)))
+        .find(Boolean);
+      const source = latest && latest.row || templateRow;
+      if (source && source.target) target = source.target;
+      if (source && Array.isArray(source.sets) && source.sets.length) inferredSets = source.sets.length;
+      else if (source && Array.isArray(source.setTypes) && source.setTypes.length) inferredSets = source.setTypes.length;
+    }
+    return Core.parsePrescription(target, {
+      sets: inferredSets,
       min: Core.number(exercise.repMin, 6),
       max: Core.number(exercise.repMax, 12)
     });
@@ -204,7 +235,12 @@
   function planFor(exercise, variation, prescription) {
     const key = planKey(exercise.id, variation);
     const fallback = extension.plans[planKey(exercise.id, "default")] || {};
-    return { ...Core.planDefaults(exercise, prescription), ...fallback, ...(extension.plans[key] || {}) };
+    const saved = extension.plans[key] || {};
+    const defaults = Core.planDefaults(exercise, prescription);
+    if (!fallback.updatedAt && !saved.updatedAt) {
+      defaults.method = Core.recommendMethod(state.database, exercise, variation === "default" ? "all" : variation, prescription).method;
+    }
+    return { ...defaults, ...fallback, ...saved };
   }
 
   function setSyncState(code, label, detail) {
@@ -489,10 +525,12 @@
     return `<div class="forge112-history">${[...series].reverse().map((point, pointIndex) => {
       const previous = pointIndex === series.length - 1 ? null : [...series].reverse()[pointIndex + 1];
       const delta = previous && previous.e1rm && point.e1rm ? (point.e1rm - previous.e1rm) / previous.e1rm * 100 : null;
+      const timeline = new Map(Core.sessionSetTimeline(point.session).map((entry) => [String(entry.setId), entry.durationSeconds]));
+      const exerciseTiming = Core.sessionExerciseDurations(point.session)[String(exercise.id)];
       return `<details ${pointIndex < 3 ? "open" : ""}>
-        <summary><span><strong>${escapeHtml(formatDate(point.session.date))}</strong><small>${escapeHtml(point.session.name)} · ${escapeHtml(point.row.target || "No saved target")}</small></span><span>${formatNumber(point.volume, 0)} ${escapeHtml(unit)}·reps${delta === null ? "" : ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)}% e1RM`}</span></summary>
-        <div class="forge112-table-wrap"><table><thead><tr><th>Set</th><th>Type</th><th>Load</th><th>Reps</th><th>Volume</th><th>e1RM</th><th>RIR</th><th>RPE</th></tr></thead><tbody>
-          ${point.sets.map((value, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(value.set.type || "working")}</td><td>${formatNumber(value.rawLoad, 1)} ${escapeHtml(unit)}</td><td>${formatNumber(value.reps, 0)}</td><td>${formatNumber(value.volume, 0)}</td><td>${value.e1rm === null ? "—" : formatNumber(value.e1rm, 1)}</td><td>${escapeHtml(value.set.rir === "" ? "—" : value.set.rir)}</td><td>${escapeHtml(value.set.rpe === "" ? "—" : value.set.rpe)}</td></tr>`).join("")}
+        <summary><span><strong>${escapeHtml(formatDate(point.session.date))}</strong><small>${escapeHtml(point.session.name)} · ${escapeHtml(point.row.target || "No saved target")}</small></span><span>${formatNumber(point.volume, 0)} ${escapeHtml(unit)}·reps${exerciseTiming && exerciseTiming.seconds ? ` · ${escapeHtml(formatDurationSeconds(exerciseTiming.seconds))}` : ""}${delta === null ? "" : ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)}% e1RM`}</span></summary>
+        <div class="forge112-table-wrap"><table><thead><tr><th>Set</th><th>Type</th><th>Load</th><th>Reps</th><th>Time</th><th>Volume</th><th>e1RM</th><th>RIR</th><th>RPE</th></tr></thead><tbody>
+          ${point.sets.map((value, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(value.set.type || "working")}</td><td>${formatNumber(value.rawLoad, 1)} ${escapeHtml(unit)}</td><td>${formatNumber(value.reps, 0)}</td><td>${escapeHtml(formatDurationSeconds(timeline.get(String(value.set.id))))}</td><td>${formatNumber(value.volume, 0)}</td><td>${value.e1rm === null ? "—" : formatNumber(value.e1rm, 1)}</td><td>${escapeHtml(value.set.rir === "" ? "—" : value.set.rir)}</td><td>${escapeHtml(value.set.rpe === "" ? "—" : value.set.rpe)}</td></tr>`).join("")}
         </tbody></table></div>
         ${point.session.notes || point.row.notes ? `<p class="forge112-notes">${escapeHtml([point.row.notes, point.session.notes].filter(Boolean).join(" · "))}</p>` : ""}
       </details>`;
@@ -560,15 +598,22 @@
     const plan = planFor(exercise, plannerVariation, parsed);
     const recommendationVariation = plannerVariation === "default" ? "all" : plannerVariation;
     const recommendation = Core.recommendProgression(state.database, exercise, plan, recommendationVariation, parsed);
-    const methodOptions = Object.entries(Core.METHODS).map(([value, method]) => `<option value="${value}" ${plan.method === value ? "selected" : ""}>${escapeHtml(method.label)}</option>`).join("");
+    const methodAdvice = Core.recommendMethod(state.database, exercise, recommendationVariation, parsed);
+    const hasSavedPlan = !!(extension.plans[planKey(exercise.id, plannerVariation)]?.updatedAt || extension.plans[planKey(exercise.id, "default")]?.updatedAt);
+    const methodOptions = Object.entries(Core.METHODS).map(([value, method]) => `<option value="${value}" ${plan.method === value ? "selected" : ""}>${escapeHtml(method.label)}${methodAdvice.method === value ? " — recommended" : ""}</option>`).join("");
+    const shouldSwitch = plan.method !== methodAdvice.method;
     return `<section class="forge112-intro"><div><p class="eyebrow">Trainer-style progression planner</p><h2>${escapeHtml(exercise.name)}</h2><p>Choose the rule, rep exposure, equipment-sized load step and effort target for this exercise or variation.</p></div></section>
     <section class="forge112-controls forge112-controls-two">
       <label><span>Exercise</span><select data-filter="exercise">${activeExercises().map((item) => `<option value="${escapeHtml(String(item.id))}" ${String(item.id) === String(exercise.id) ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
       <label><span>Apply to</span><select data-filter="variation">${variantOptions(exercise, true)}</select></label>
     </section>
+    <section class="forge112-card forge112-method-advice ${shouldSwitch ? "is-switch" : "is-current"}">
+      <div><p class="eyebrow">Evidence + your data</p><h3>${shouldSwitch ? "Consider " : "Recommended: "}${escapeHtml(Core.METHODS[methodAdvice.method].label)}</h3><p>${escapeHtml(methodAdvice.reason)}</p><small>${escapeHtml(methodAdvice.confidence)} confidence · ${methodAdvice.sessions} comparable workout${methodAdvice.sessions === 1 ? "" : "s"}. ${escapeHtml(methodAdvice.evidence)}</small></div>
+      ${shouldSwitch ? `<button type="button" class="primary-button" data-action="apply-recommended-method" data-method="${escapeHtml(methodAdvice.method)}">Use recommended method</button>` : '<span class="forge112-advice-status">Applied to this default</span>'}
+    </section>
     <section class="forge112-grid-two forge112-planner-grid">
       <form class="forge112-card forge112-plan-form" id="forge112-plan-form">
-        <div class="forge112-card-head"><div><p class="eyebrow">Progression rule</p><h3>${escapeHtml(Core.METHODS[plan.method].label)}</h3></div><span class="forge112-saved">Saved locally</span></div>
+        <div class="forge112-card-head"><div><p class="eyebrow">Progression rule</p><h3>${escapeHtml(Core.METHODS[plan.method].label)}</h3></div><span class="forge112-saved">${hasSavedPlan ? "Saved locally" : "Auto-selected from history"}</span></div>
         <div class="forge112-form-grid">
           <label><span>Method</span><select name="method">${methodOptions}</select></label>
           <label><span>Working sets</span><input name="sets" type="number" min="1" max="12" value="${escapeHtml(plan.sets)}"></label>
@@ -590,7 +635,7 @@
         <article class="forge112-card"><p class="eyebrow">How this fits the plan</p><h3>Complement, don’t duplicate</h3><p>${escapeHtml(complementText(exercise, plan))}</p></article>
       </div>
     </section>
-    <section class="forge112-card"><div class="forge112-card-head"><div><p class="eyebrow">Method guide</p><h3>What each rule actually does</h3></div></div><div class="forge112-methods">${Object.entries(Core.METHODS).map(([key, method]) => `<details ${key === plan.method ? "open" : ""}><summary>${escapeHtml(method.label)}</summary><p>${escapeHtml(method.summary)}</p></details>`).join("")}</div></section>`;
+    <section class="forge112-card"><div class="forge112-card-head"><div><p class="eyebrow">Method guide</p><h3>What each rule actually does</h3></div></div><div class="forge112-methods">${Object.entries(Core.METHODS).map(([key, method]) => `<details ${key === plan.method ? "open" : ""}><summary>${escapeHtml(method.label)}</summary><p>${escapeHtml(method.summary)}</p></details>`).join("")}</div><div class="forge112-evidence"><strong>Evidence notes</strong><p>No study establishes one universally best named progression method. Forge maps the evidence on load specificity, rep-versus-load progression and autoregulation to the practical choices above, then checks that choice against your own history.</p><a href="https://pubmed.ncbi.nlm.nih.gov/41843416/" target="_blank" rel="noopener">ACSM 2026 position stand</a><a href="https://pubmed.ncbi.nlm.nih.gov/36199287/" target="_blank" rel="noopener">Load vs rep progression trial</a><a href="https://pubmed.ncbi.nlm.nih.gov/28834797/" target="_blank" rel="noopener">High- vs low-load review</a><a href="https://pubmed.ncbi.nlm.nih.gov/33776802/" target="_blank" rel="noopener">Autoregulation review</a></div></section>`;
   }
 
   function readinessSignals() {
@@ -847,16 +892,36 @@
     const exercise = selectedExercise();
     if (!exercise) return;
     const series = Core.exerciseSeries(state.database, exercise, state.variation, periodDays());
-    const rows = [["date", "workout", "variation", "target", "set", "type", "load", "reps", "volume", "estimated_1rm", "rir", "rpe"]];
-    series.forEach((point) => point.sets.forEach((value, index) => rows.push([
-      point.session.date, point.session.name, point.variantKey, point.row.target || "", index + 1, value.set.type || "working", value.rawLoad, value.reps, value.volume.toFixed(2), value.e1rm === null ? "" : value.e1rm.toFixed(2), value.set.rir || "", value.set.rpe || ""
-    ])));
+    const rows = [["date", "workout", "variation", "target", "set", "type", "load", "reps", "set_interval_seconds", "volume", "estimated_1rm", "rir", "rpe"]];
+    series.forEach((point) => {
+      const timeline = new Map(Core.sessionSetTimeline(point.session).map((entry) => [String(entry.setId), entry.durationSeconds]));
+      point.sets.forEach((value, index) => rows.push([
+        point.session.date, point.session.name, point.variantKey, point.row.target || "", index + 1, value.set.type || "working", value.rawLoad, value.reps, timeline.get(String(value.set.id)) || "", value.volume.toFixed(2), value.e1rm === null ? "" : value.e1rm.toFixed(2), value.set.rir || "", value.set.rpe || ""
+      ]));
+    });
     const csv = rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     link.download = `forge-${exercise.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-progression.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
+  }
+
+  function applyRecommendedMethod(method) {
+    const exercise = selectedExercise();
+    if (!exercise || !Core.METHODS[method]) return;
+    const variation = state.variation || "default";
+    const parsed = parsedFor(exercise, variation);
+    const current = planFor(exercise, variation, parsed);
+    extension.plans[planKey(exercise.id, variation)] = {
+      ...current,
+      method,
+      updatedAt: new Date().toISOString()
+    };
+    saveExtensionState();
+    setSyncState("idle", "Planner updated locally", `${exercise.name} now uses ${Core.METHODS[method].label.toLowerCase()}.`);
+    if (state.inlineTab === "planner" && progressionPage()) renderInlineProgression();
+    else renderOverlay();
   }
 
   function handleOverlayClick(event) {
@@ -871,6 +936,7 @@
     }
     if (target.dataset.action === "close") closeOverlay();
     if (target.dataset.action === "export-csv") exportCsv();
+    if (target.dataset.action === "apply-recommended-method") applyRecommendedMethod(target.dataset.method);
     if (target.dataset.action === "retry-all") {
       extension.sync.queue.forEach((item) => { if (item.status !== "confirmed") { item.status = "pending"; item.nextRetryAt = 0; } });
       saveExtensionState();
@@ -1010,10 +1076,353 @@
     if (small && small.textContent !== recommendation.reason) small.textContent = recommendation.reason;
   }
 
+  function liveWorkoutContext() {
+    const session = state.database && state.database.activeSession;
+    const panel = document.querySelector(".exercise-panel");
+    const name = panel && panel.querySelector(".exercise-heading h2") && panel.querySelector(".exercise-heading h2").textContent.trim();
+    if (!session || !panel || !name) return null;
+    const exercise = (state.database.exercises || []).find((entry) => !entry.deletedAt && entry.name === name);
+    const row = (session.exercises || []).find((entry) => String(entry.exerciseId) === String(exercise && exercise.id))
+      || (session.exercises || []).find((entry) => entry.name === name);
+    return exercise && row ? { session, panel, exercise, row } : null;
+  }
+
+  function previousWorkoutRow(exerciseId) {
+    const sessions = [...(state.database && state.database.sessions || [])]
+      .filter((session) => session && session.end && !session.deletedAt)
+      .sort((a, b) => String(b.end || b.date).localeCompare(String(a.end || a.date)));
+    for (const session of sessions) {
+      const row = (session.exercises || []).find((entry) => String(entry.exerciseId) === String(exerciseId) && !entry.deletedAt);
+      if (row) return row;
+    }
+    return null;
+  }
+
+  function displayedInputLoad(value, context) {
+    if (value === "" || value === null || value === undefined) return "";
+    let load = Number(value);
+    if (!Number.isFinite(load)) return String(value);
+    const mode = context.panel.querySelector(".load-entry-switch .active")?.textContent.trim().toLowerCase();
+    if (mode === "total" && ["bodyweight-full", "bodyweight-partial"].includes(context.exercise.loadMode)) {
+      const factor = context.exercise.loadMode === "bodyweight-partial" ? Core.number(context.exercise.bodyweightFactor, 1) : 1;
+      load += Core.number(context.session.bodyweightSnapshot, 0) * factor;
+    }
+    if ((state.database.settings && state.database.settings.weightUnit) === "lb") load *= 2.2046226218;
+    return String(Math.round(load * 10) / 10);
+  }
+
+  function inputForCopy(operation) {
+    const panel = document.querySelector(".exercise-panel");
+    const card = panel && panel.querySelectorAll(".set-card")[operation.setIndex];
+    if (!card) return null;
+    const root = operation.segmentIndex === null
+      ? card.querySelector(".set-card-main")
+      : card.querySelectorAll(".segment-row")[operation.segmentIndex];
+    if (!root) return null;
+    const labels = [...root.querySelectorAll("label")];
+    const wanted = operation.field === "load" ? /weight|assistance|load/i
+      : operation.field === "rir" ? /^rir$/i
+      : operation.field === "restSeconds" ? /rest sec/i
+      : operation.field === "duration" ? /seconds/i
+      : /reps/i;
+    const label = labels.find((candidate) => wanted.test(candidate.querySelector("span, small")?.textContent.trim() || ""));
+    return label && label.querySelector("input");
+  }
+
+  function commitInputValue(input, value) {
+    if (!input) return;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+    input.focus();
+    if (setter) setter.call(input, String(value));
+    else input.value = String(value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.blur();
+  }
+
+  function copyPreviousWorkout(button) {
+    const context = liveWorkoutContext();
+    const previous = context && previousWorkoutRow(context.exercise.id);
+    if (!context || !previous) {
+      if (button) button.textContent = "No previous workout";
+      return;
+    }
+    const operations = [];
+    (context.row.sets || []).forEach((set, setIndex) => {
+      const old = (previous.sets || [])[setIndex];
+      if (!old) return;
+      ["load", "reps", "duration", "rir"].forEach((field) => {
+        if (old[field] === undefined || old[field] === null) return;
+        operations.push({ setIndex, segmentIndex: null, field, value: field === "load" ? displayedInputLoad(old[field], context) : old[field] });
+      });
+      (set.segments || []).forEach((segment, segmentIndex) => {
+        const oldSegment = (old.segments || [])[segmentIndex];
+        if (!oldSegment) {
+          if (old.load !== undefined && old.load !== null) operations.push({ setIndex, segmentIndex, field: "load", value: displayedInputLoad(old.load, context) });
+          return;
+        }
+        ["load", "reps", "duration", "restSeconds"].forEach((field) => {
+          if (oldSegment[field] === undefined || oldSegment[field] === null) return;
+          operations.push({ setIndex, segmentIndex, field, value: field === "load" ? displayedInputLoad(oldSegment[field], context) : oldSegment[field] });
+        });
+      });
+    });
+    let index = 0;
+    const applyNext = () => {
+      const operation = operations[index++];
+      if (!operation) {
+        const current = document.querySelector("[data-forge-copy-previous]");
+        if (current) {
+          current.textContent = "✓ Previous workout copied";
+          window.setTimeout(() => { if (current.isConnected) current.textContent = "Copy previous workout"; }, 1800);
+        }
+        return;
+      }
+      commitInputValue(inputForCopy(operation), operation.value);
+      window.setTimeout(applyNext, 16);
+    };
+    applyNext();
+  }
+
+  function clusterCardByIndex(index) {
+    return [...document.querySelectorAll(".exercise-panel .set-card.forge112-cluster")]
+      .find((card) => card.dataset.forgeSetIndex === String(index));
+  }
+
+  function syncClusterSegments(index, targetDone, attempts) {
+    const card = clusterCardByIndex(index);
+    if (!card || attempts > 8) return;
+    const mismatch = [...card.querySelectorAll(".segment-row")]
+      .find((row) => row.classList.contains("is-done") !== targetDone);
+    if (!mismatch) return;
+    mismatch.querySelector(".segment-check")?.click();
+    window.setTimeout(() => syncClusterSegments(index, targetDone, attempts + 1), 24);
+  }
+
+  function supersetKey(sessionId, groupId) {
+    return `${sessionId}::${groupId}`;
+  }
+
+  function navigateAndToggleRows(rows, roundIndex, targetDone, onComplete) {
+    let index = 0;
+    const next = () => {
+      const row = rows[index++];
+      if (!row) {
+        if (onComplete) onComplete();
+        return;
+      }
+      const allRows = state.database.activeSession && state.database.activeSession.exercises || [];
+      const rowIndex = allRows.findIndex((entry) => entry.id === row.id);
+      const queueButton = document.querySelectorAll(".queue-item")[rowIndex];
+      if (queueButton) queueButton.click();
+      window.setTimeout(() => {
+        const card = document.querySelectorAll(".exercise-panel .set-card")[roundIndex];
+        const complete = card && card.querySelector(".complete-set");
+        if (complete && card.classList.contains("is-done") !== targetDone) complete.click();
+        window.setTimeout(next, 50);
+      }, 50);
+    };
+    next();
+  }
+
+  function handleSupersetRound(button) {
+    const context = liveWorkoutContext();
+    if (!context || !context.row.groupId) return;
+    const rows = (context.session.exercises || []).filter((row) => row.groupId === context.row.groupId && !row.deletedAt).sort((a, b) => Core.number(a.order, 0) - Core.number(b.order, 0));
+    const roundIndex = Math.max(0, Core.number(button.dataset.round, 1) - 1);
+    const key = supersetKey(context.session.id, context.row.groupId);
+    const started = extension.timing.supersetStarts[key];
+    if (!started || Core.number(started.round, 0) !== roundIndex + 1) {
+      extension.timing.supersetStarts[key] = { round: roundIndex + 1, at: new Date().toISOString() };
+      saveExtensionState();
+      enhanceSupersetControls();
+      return;
+    }
+    const finishedAt = new Date().toISOString();
+    const durationSeconds = Math.round((new Date(finishedAt).getTime() - new Date(started.at).getTime()) / 1000);
+    navigateAndToggleRows(rows, roundIndex, true, () => {
+      extension.timing.supersetRounds.push({
+        sessionId: context.session.id,
+        groupId: context.row.groupId,
+        round: roundIndex + 1,
+        exerciseIds: rows.map((row) => row.exerciseId),
+        startedAt: started.at,
+        completedAt: finishedAt,
+        durationSeconds: Core.plausibleSetInterval(durationSeconds) ? durationSeconds : null
+      });
+      extension.timing.supersetRounds = extension.timing.supersetRounds.slice(-300);
+      extension.timing.supersetStarts[key] = { round: roundIndex + 2, at: finishedAt };
+      saveExtensionState();
+      window.setTimeout(() => { refreshDatabase(); enhanceSupersetControls(); }, 160);
+    });
+  }
+
+  function reopenSupersetRound(button) {
+    const context = liveWorkoutContext();
+    if (!context || !context.row.groupId) return;
+    const rows = (context.session.exercises || []).filter((row) => row.groupId === context.row.groupId && !row.deletedAt).sort((a, b) => Core.number(a.order, 0) - Core.number(b.order, 0));
+    const roundIndex = Math.max(0, Core.number(button.dataset.round, 1) - 1);
+    const key = supersetKey(context.session.id, context.row.groupId);
+    navigateAndToggleRows(rows, roundIndex, false, () => {
+      extension.timing.supersetRounds = extension.timing.supersetRounds.filter((round) => !(round.sessionId === context.session.id && round.groupId === context.row.groupId && round.round === roundIndex + 1));
+      extension.timing.supersetStarts[key] = { round: roundIndex + 1, at: new Date().toISOString() };
+      saveExtensionState();
+      window.setTimeout(() => refreshDatabase(), 160);
+    });
+  }
+
+  function enhanceSupersetControls() {
+    const context = liveWorkoutContext();
+    const existing = document.querySelector(".forge112-superset-control");
+    if (!context || !context.row.groupId) {
+      if (existing) existing.remove();
+      return;
+    }
+    const rows = (context.session.exercises || []).filter((row) => row.groupId === context.row.groupId && !row.deletedAt).sort((a, b) => Core.number(a.order, 0) - Core.number(b.order, 0));
+    if (rows.length < 2) return;
+    const completeRounds = Math.min(...rows.map((row) => (row.sets || []).filter((set) => set.done && !set.deletedAt).length));
+    const maxRounds = Math.max(...rows.map((row) => (row.sets || []).filter((set) => !set.deletedAt).length));
+    const nextRound = Math.min(maxRounds, completeRounds + 1);
+    const key = supersetKey(context.session.id, context.row.groupId);
+    const started = extension.timing.supersetStarts[key];
+    const elapsed = started && Core.number(started.round, 0) === nextRound ? Math.max(0, Math.round((Date.now() - new Date(started.at).getTime()) / 1000)) : 0;
+    const control = existing || document.createElement("div");
+    control.className = "forge112-superset-control";
+    const groupIds = [...new Set((context.session.exercises || []).map((row) => row.groupId).filter(Boolean))];
+    const groupIndex = Math.max(0, groupIds.indexOf(context.row.groupId));
+    const groupLabel = String.fromCharCode(65 + groupIndex);
+    const markup = `<div><p class="eyebrow">Superset ${groupLabel} · ${rows.length} exercises</p><strong>${escapeHtml(rows.map((row) => row.name || (state.database.exercises || []).find((exercise) => String(exercise.id) === String(row.exerciseId))?.name || "Exercise").join(" + "))}</strong><small>${completeRounds}/${maxRounds} rounds complete · this group has its own clock</small></div><div class="forge112-superset-actions">${completeRounds < maxRounds ? `<button type="button" class="primary-button" data-forge-superset-round data-round="${nextRound}">${elapsed ? `Complete round ${nextRound} · ${formatDurationSeconds(elapsed)}` : `Start round ${nextRound}`}</button>` : '<span class="forge112-round-complete">All rounds complete</span>'}${completeRounds ? `<button type="button" class="quiet-button" data-forge-reopen-superset data-round="${completeRounds}">Reopen round ${completeRounds}</button>` : ""}</div>`;
+    if (control.dataset.renderSignature !== markup) {
+      control.innerHTML = markup;
+      control.dataset.renderSignature = markup;
+    }
+    if (!existing) (context.panel.querySelector(".coach-callout") || context.panel.querySelector(".exercise-heading")).insertAdjacentElement("afterend", control);
+  }
+
+  function enhanceWorkoutTiming() {
+    const context = liveWorkoutContext();
+    if (!context) return;
+    const timeline = new Map(Core.sessionSetTimeline(context.session).map((entry) => [String(entry.setId), entry]));
+    const exerciseTiming = Core.sessionExerciseDurations(context.session)[String(context.exercise.id)];
+    context.panel.querySelectorAll(".set-card").forEach((card, index) => {
+      card.dataset.forgeSetIndex = String(index);
+      const set = (context.row.sets || [])[index];
+      card.classList.toggle("forge112-cluster", !!set && set.type === "cluster");
+      const main = card.querySelector(".set-card-main");
+      if (!set || !main) return;
+      if (set.type === "cluster") {
+        const button = main.querySelector(".complete-set");
+        if (button) button.setAttribute("aria-label", `${set.done ? "Reopen" : "Complete"} cluster ${index + 1} and all mini-sets`);
+      }
+      let badge = main.querySelector(".forge112-set-time");
+      const timing = timeline.get(String(set.id));
+      if (set.done) {
+        if (!badge) {
+          badge = document.createElement("small");
+          badge.className = "forge112-set-time";
+          main.appendChild(badge);
+        }
+        const label = timing && timing.durationSeconds ? `Set interval ${formatDurationSeconds(timing.durationSeconds)}${timing.sharedSuperset ? " · shared" : ""}` : "Time saved · short/long gap excluded";
+        if (badge.textContent !== label) badge.textContent = label;
+      } else if (badge) badge.remove();
+    });
+    const heading = context.panel.querySelector(".exercise-heading > div");
+    let total = heading && heading.querySelector(".forge112-exercise-time");
+    if (heading && !total) {
+      total = document.createElement("span");
+      total.className = "forge112-exercise-time";
+      heading.appendChild(total);
+    }
+    if (total) {
+      const label = exerciseTiming && exerciseTiming.seconds ? `Measured exercise time · ${formatDurationSeconds(exerciseTiming.seconds)}` : "Exercise timing begins with valid set intervals";
+      if (total.textContent !== label) total.textContent = label;
+    }
+  }
+
+  function enhanceCopyPrevious() {
+    const context = liveWorkoutContext();
+    if (!context) return;
+    const actions = context.panel.querySelector(".exercise-actions");
+    if (!actions) return;
+    const addExercise = [...actions.querySelectorAll(":scope > button")].find((button) => button.textContent.trim().includes("Add exercise"));
+    if (addExercise) {
+      addExercise.hidden = true;
+      addExercise.dataset.forgeRedundantAdd = "true";
+    }
+    if (!actions.querySelector("[data-forge-copy-previous]")) {
+      const copy = document.createElement("button");
+      copy.className = "quiet-button";
+      copy.type = "button";
+      copy.dataset.forgeCopyPrevious = "true";
+      copy.textContent = previousWorkoutRow(context.exercise.id) ? "Copy previous workout" : "No previous workout";
+      actions.appendChild(copy);
+    }
+  }
+
+  function enhanceTemplateEstimates() {
+    const heading = document.querySelector(".top-bar h1");
+    if (!state.database || !heading || !["Plan", "Train"].includes(heading.textContent.trim())) return;
+    document.querySelectorAll(".template-card").forEach((card) => {
+      const name = card.querySelector("h3")?.textContent.trim();
+      const template = (state.database.templates || []).find((entry) => entry.name === name && !entry.deletedAt);
+      if (!template) return;
+      const estimate = Core.estimateTemplateMinutes(state.database, template);
+      const topSpans = card.querySelectorAll(":scope > div:first-child > span");
+      const time = topSpans[topSpans.length - 1];
+      if (time && !time.classList.contains("category-pill") && estimate.coverage > 0) {
+        const label = `≈ ${estimate.minutes} min`;
+        if (time.textContent !== label) time.textContent = label;
+        time.classList.add("forge112-personal-estimate");
+        time.title = `Personal estimate from completed exercise times; original cap ${template.timeCap} min.`;
+      }
+      const start = [...card.querySelectorAll("button")].find((button) => button.textContent.trim().startsWith("Start ·"));
+      if (start && estimate.coverage > 0) {
+        const label = `Start · ≈ ${estimate.minutes} min`;
+        if (start.textContent !== label) start.textContent = label;
+        start.title = `History-based estimate; original template cap ${template.timeCap} min.`;
+      }
+    });
+  }
+
   function enhanceExistingInterface() {
     installLaunchers();
     enhanceLiveTarget();
+    enhanceWorkoutTiming();
+    enhanceCopyPrevious();
+    enhanceSupersetControls();
+    enhanceTemplateEstimates();
   }
+
+  document.addEventListener("click", (event) => {
+    const copy = event.target.closest("[data-forge-copy-previous]");
+    if (copy) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      copyPreviousWorkout(copy);
+      return;
+    }
+    const superset = event.target.closest("[data-forge-superset-round]");
+    if (superset) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      handleSupersetRound(superset);
+      return;
+    }
+    const reopen = event.target.closest("[data-forge-reopen-superset]");
+    if (reopen) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      reopenSupersetRound(reopen);
+      return;
+    }
+    const complete = event.target.closest(".set-card.forge112-cluster .complete-set");
+    if (complete) {
+      const card = complete.closest(".set-card");
+      const targetDone = !card.classList.contains("is-done");
+      const index = Core.number(card.dataset.forgeSetIndex, 0);
+      window.setTimeout(() => syncClusterSegments(index, targetDone, 0), 24);
+    }
+  }, true);
 
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button");
@@ -1044,5 +1453,23 @@
     refreshDatabase();
     state.poll = window.setInterval(refreshDatabase, 1600);
     setTimeout(() => processQueue(), 1200);
+    const qaView = new URLSearchParams(window.location.search).get("forge-qa");
+    const qaSection = new URLSearchParams(window.location.search).get("forge-section");
+    if (["train", "plan", "progression", "more"].includes(qaView)) {
+      let attempts = 0;
+      const openQaView = () => {
+        const label = qaView === "progression" ? "Progression" : qaView[0].toUpperCase() + qaView.slice(1);
+        const button = baseNavButtons(label)[0];
+        if (!button && attempts++ < 20) {
+          window.setTimeout(openQaView, 250);
+          return;
+        }
+        button?.click();
+        if (qaView === "progression" && ["overview", "progress", "coach", "planner"].includes(qaSection)) {
+          window.setTimeout(() => document.querySelector(`[data-forge-section="${qaSection}"]`)?.click(), 180);
+        }
+      };
+      window.setTimeout(openQaView, 250);
+    }
   });
 })();

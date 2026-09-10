@@ -1,4 +1,4 @@
-const CACHE = 'forge-athlete-os-v11.2.0-flat-r6';
+const CACHE = 'forge-athlete-os-v11.2.0-flat-r13';
 const CORE = [
   './',
   './index.html',
@@ -9,9 +9,9 @@ const CORE = [
   './icon-192.png',
   './icon-512.png',
   './0k_vszl8jncq2.css',
-  './forge-11.2.css?r6',
-  './forge-11.2-core.js?r6',
-  './forge-11.2.js?r6',
+  './forge-11.2.css?r13',
+  './forge-11.2-core.js?r13',
+  './forge-11.2.js?r13',
   './0ljzk_jsdnkja.js',
   './12zh6p.crtg10.js',
   './0lmq5h3l.1c9l.js',

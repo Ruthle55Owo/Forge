@@ -2,7 +2,7 @@
   "name": "Forge Athlete OS",
   "version": "11.2.0",
   "schemaVersion": 11,
-  "buildId": "forge-athlete-os-v11.2.0-20260910-r6",
+  "buildId": "forge-athlete-os-v11.2.0-20260910-r13",
   "releasedAt": "2026-09-10",
   "edition": "FLAT",
   "basedOn": "Forge Athlete OS 11.1.0 FLAT"

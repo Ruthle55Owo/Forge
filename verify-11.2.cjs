@@ -200,4 +200,59 @@ check("bodyweight effective load includes the saved workout snapshot", () => {
   assert.equal(Core.effectiveLoad({ loadMode: "bodyweight-full" }, { load: "10" }, 75), 85);
 });
 
+check("method advice uses total reps for multi-set high-rep work", () => {
+  const highRep = { ...exercise, id: "raise", name: "Cable Lateral Raise", movement: "Isolation", repMin: 12, repMax: 20, increment: 2.5 };
+  const advice = Core.recommendMethod({ ...database, sessions: [] }, highRep, "all", Core.parsePrescription("3 × 12–20"));
+  assert.equal(advice.method, "total");
+});
+
+check("method advice keeps load progression specific to low-rep strength work", () => {
+  const strength = { ...exercise, repMin: 3, repMax: 5 };
+  const advice = Core.recommendMethod({ ...database, sessions: [] }, strength, "all", Core.parsePrescription("3 × 3–5"));
+  assert.equal(advice.method, "load");
+});
+
+check("set timing ignores an accidental rapid second tick", () => {
+  const timed = session("timed", "2026-08-25", "2 × 6–10", [
+    { ...set("ta", 60, 8, 2), completedAt: "2026-08-25T10:02:00.000Z" },
+    { ...set("tb", 60, 8, 2), completedAt: "2026-08-25T10:02:05.000Z" }
+  ]);
+  const timeline = Core.sessionSetTimeline(timed);
+  assert.equal(timeline[0].durationSeconds, 120);
+  assert.equal(timeline[1].durationSeconds, null);
+});
+
+check("superset partners share one near-simultaneous round interval", () => {
+  const timed = session("superset", "2026-08-26", "1 × 8", [
+    { ...set("sa", 60, 8, 2), completedAt: "2026-08-26T10:02:00.000Z" }
+  ]);
+  timed.exercises[0].groupId = "group-a";
+  timed.exercises.push({
+    id: "superset-row-2",
+    exerciseId: "row",
+    name: "Row",
+    groupId: "group-a",
+    target: "1 × 8",
+    sets: [{ ...set("sb", 50, 8, 2), completedAt: "2026-08-26T10:02:04.000Z" }]
+  });
+  const timeline = Core.sessionSetTimeline(timed);
+  assert.equal(timeline[0].durationSeconds, 120);
+  assert.equal(timeline[1].durationSeconds, 120);
+  assert.equal(timeline[1].sharedSuperset, true);
+});
+
+check("reopened sets disappear from timing", () => {
+  const timed = session("reopened", "2026-08-27", "1 × 8", [
+    { ...set("ra", 60, 8, 2), done: false, completedAt: "" }
+  ]);
+  assert.equal(Core.sessionSetTimeline(timed).length, 0);
+});
+
+check("template estimates retain a safe fallback without history", () => {
+  const template = { id: "tpl", timeCap: 45, exercises: [{ exerciseId: "bench", target: "3 × 6–10", setTypes: ["working", "working", "working"] }] };
+  const estimate = Core.estimateTemplateMinutes({ settings: { defaultTimeCap: 60 }, sessions: [] }, template);
+  assert.equal(estimate.minutes, 45);
+  assert.equal(estimate.coverage, 0);
+});
+
 process.stdout.write(`\n${checks} Forge Athlete OS 11.2.0 checks passed.\n`);

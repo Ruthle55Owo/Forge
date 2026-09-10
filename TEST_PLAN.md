@@ -12,6 +12,8 @@ Run `node verify-11.2.cjs` from the extracted package root. The dependency-free 
 - Exclusion of high-rep e1RM and warm-up weekly-set inflation.
 - Stable-ID/data non-mutation.
 - Queue de-duplication, exact receipt matching and retry scheduling.
+- Evidence/data-based method selection for low-, moderate- and high-rep exercise prescriptions.
+- Plausible set intervals, accidental rapid-toggle exclusion, reopened-set exclusion, shared superset-round time and safe template-time fallback.
 - Syntax, version alignment, service-worker cache inventory, flat package layout and local asset references (release validation script).
 
 ## Laptop acceptance
@@ -30,6 +32,12 @@ Run `node verify-11.2.cjs` from the extracted package root. The dependency-free 
 - [ ] Confirm the live workout target reflects the saved prescription instead of `1 1 1`.
 - [ ] Confirm missing RIR/RPE prevents an automatic load increase.
 - [ ] Review plateau, recovery, weekly muscle totals and rep-range balance.
+- [ ] Open a cluster set: confirm its large weight/reps/RIR row is hidden, all mini-sets remain editable, and the large tick completes/reopens every mini-set.
+- [ ] Use Copy previous workout and confirm load, reps, effort and matching mini-set entries copy without marking any set complete.
+- [ ] Complete two normal sets more than 10 seconds apart, then confirm set intervals and exercise time appear. Reopen a set and confirm its timing disappears.
+- [ ] Create a superset, start its round timer, then use Complete round to tick the matching set for both exercises with one shared interval.
+- [ ] Open Plan and confirm templates with history show a personal estimated duration while retaining the original cap as explanatory text.
+- [ ] Open Planner and confirm its recommended method reflects exercise/rep-range/history data; saved manual choices must not change unless Use recommended method is pressed.
 
 ## Offline and cloud acceptance
 
@@ -47,7 +55,7 @@ Run `node verify-11.2.cjs` from the extracted package root. The dependency-free 
 ## Mobile/PWA acceptance
 
 - [ ] Reload once in mobile Safari/Chrome and reopen the installed PWA.
-- [ ] Confirm six bottom navigation items fit and Coach opens without horizontal page overflow.
+- [ ] Confirm the five bottom navigation items fit and every Progression subsection opens without horizontal page overflow.
 - [ ] Confirm tables scroll inside their containers.
 - [ ] Finish a test workout, background/reopen the PWA, and confirm the queue resumes.
 
