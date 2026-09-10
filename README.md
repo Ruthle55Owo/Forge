@@ -8,7 +8,8 @@ Forge Athlete OS is a local-first strength-training PWA. Version 11.2.0 is an ad
 
 - Correct prescription parsing for `3 × 6–10`, `2–3 × 8–12`, `3 × 5`, per-set targets such as `8 / 8 / 6`, and top-set/back-off notation.
 - Live next-set targets based on the configured prescription, matching exercise variation, completed working sets and recorded RIR/RPE.
-- A Forge Coach workspace with a page for every exercise, selectable load/reps/volume/e1RM charts, complete set/workout history, PRs, improvement summaries, time filters, variation filters and CSV export.
+- A Progression workspace with a page for every exercise, selectable load/reps/volume/e1RM charts, complete set/workout history, PRs, improvement summaries, time filters, variation filters and CSV export.
+- One seamless **Progression** destination: the existing overview plus Exercise progress, Coach and Planner subsections all render inside the same page. Workout upload status, queue, retries and receipt history are embedded in **More → Data & sync**.
 - Per-exercise and per-variation progression rules: double, rep, load, total-rep, top-set plus back-off, and manual targets.
 - Plateau detection, conservative maintain/add-reps/add-load/reduce-dose guidance, recovery warnings, seven-day muscle-set totals and rep-range balance.
 - A durable completed-workout upload queue with the visible sequence **Saving locally → Uploading → Cloud confirmed**.

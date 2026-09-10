@@ -10,6 +10,11 @@ Feature release based on Forge Athlete OS 11.1.0 FLAT.
 - Added conservative next-workout recommendations that require complete performance and effort evidence before raising load.
 - Added plateau, fatigue/recovery, weekly muscle-set and rep-range-balance coaching.
 - Added durable completed-workout uploads with local-save, upload, exact-receipt, pending, failure, retry and sync-history states.
+- Consolidated the new tools under the existing **Progression** area: Overview, Exercise progress, Coach and Planner.
+- Moved workout sync status into the existing **More** section and removed the extra top-level Coach/Sync launchers.
+- Fixed exercise selection across Progress, Coach and Planner, including exercise IDs that are not already strings.
+- Made every Progression subsection render seamlessly inside the existing page instead of opening a full-screen layer.
+- Embedded upload state, pending queue, retry controls and receipt history directly in the existing Data & sync section.
 - Preserved the 11.1.0 application, schema 11, existing storage paths and Sheets pull/full-sync functions.
 
 ## Historical releases

@@ -13,6 +13,7 @@ const runtime = read("0xjcz_bpnfrxn.js");
 const readme = read("README.md");
 const backend = read("google-apps-script.gs");
 const addonCss = read("forge-11.2.css");
+const addonJs = read("forge-11.2.js");
 
 assert.equal(version.version, "11.2.0");
 assert.equal(version.schemaVersion, 11);
@@ -24,6 +25,10 @@ assert.ok(runtime.includes('let p="11.2.0",h="forge-athlete-os-v11.2.0-20260910"
 assert.ok(html.includes('name="forge-version" content="11.2.0 FLAT"'));
 assert.ok(html.indexOf("forge-11.2-core.js") < html.indexOf("forge-11.2.js"));
 assert.equal((addonCss.match(/\{/g) || []).length, (addonCss.match(/\}/g) || []).length, "Add-on CSS braces are unbalanced");
+assert.ok(addonJs.includes('id = "forge112-progression-sections"'));
+assert.ok(addonJs.includes('state.inlineTab = button.dataset.forgeSection'));
+assert.ok(addonJs.includes('function renderEmbeddedSync(force)'));
+assert.ok(addonJs.includes('String(exercise.id) === String(state.exerciseId)'));
 assert.ok(readme.includes("Based on Forge Athlete OS 11.1.0 FLAT"));
 assert.ok(runtime.includes('indexedDB.open("forge-athlete-os",1)'));
 assert.ok(runtime.includes('A("forge_fitness_tracker_v5")'));
@@ -42,7 +47,7 @@ required.forEach((name) => assert.ok(fs.existsSync(path.join(root, name)), `Miss
 
 const localReferences = [...html.matchAll(/(?:src|href)="\.\/([^"?#]+)["?#]/g)].map((match) => match[1]);
 localReferences.forEach((name) => assert.ok(fs.existsSync(path.join(root, name)), `Missing HTML asset ${name}`));
-const cached = [...serviceWorker.matchAll(/'\.\/([^']+)'/g)].map((match) => match[1]).filter((name) => name !== "");
+const cached = [...serviceWorker.matchAll(/'\.\/([^']+)'/g)].map((match) => match[1].split(/[?#]/)[0]).filter((name) => name !== "");
 cached.forEach((name) => assert.ok(fs.existsSync(path.join(root, name)), `Missing cached asset ${name}`));
 
 const directories = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());

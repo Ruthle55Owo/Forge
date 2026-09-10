@@ -20,7 +20,10 @@ Run `node verify-11.2.cjs` from the extracted package root. The dependency-free 
 - [ ] Upload all files to the current GitHub Pages repository root and keep the same URL.
 - [ ] Confirm existing workouts, active workout, templates, exercises, check-ins and sync settings still appear.
 - [ ] Confirm the visible build label and `version.json` report 11.2.0 FLAT.
-- [ ] Open Coach → Progression and inspect load, reps, volume and estimated-strength metrics.
+- [ ] Open Progression → Exercise progress and inspect load, reps, volume and estimated-strength metrics.
+- [ ] Open Progression → Exercise progress, change the exercise selector twice and confirm the heading, records, chart and history update together.
+- [ ] Confirm Exercise progress, Coach and Planner replace the Overview content inside Progression without opening an overlay or hiding the main navigation.
+- [ ] Confirm upload status, queue, retries and receipt history appear inside More → Data & sync without an extra More tab.
 - [ ] Change time period and variation; verify heavy and higher-rep slots remain separate.
 - [ ] Expand workout history and compare its sets with the base History page.
 - [ ] Save a different progression method for two exercises and confirm each persists after reload.
@@ -31,7 +34,7 @@ Run `node verify-11.2.cjs` from the extracted package root. The dependency-free 
 ## Offline and cloud acceptance
 
 - [ ] Finish a workout while offline: it must save locally and show Pending upload.
-- [ ] Reload while still offline: the pending item must remain in Coach → Sync.
+- [ ] Reload while still offline: the pending item must remain in More → Data & sync.
 - [ ] Reconnect: the item must automatically retry.
 - [ ] With a valid backend, confirm the sequence Saving locally → Uploading → Cloud confirmed.
 - [ ] Verify the completed workout exists once in Sheets.

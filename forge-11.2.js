@@ -13,6 +13,7 @@
   const state = {
     database: null,
     tab: "progress",
+    inlineTab: "overview",
     exerciseId: "",
     variation: "all",
     period: "84",
@@ -148,15 +149,15 @@
 
   function ensureExerciseSelection() {
     const exercises = activeExercises();
-    if (!exercises.some((exercise) => exercise.id === state.exerciseId)) {
+    if (!exercises.some((exercise) => String(exercise.id) === String(state.exerciseId))) {
       const logged = exercises.find((exercise) => Core.collectExerciseSessions(state.database, exercise.id, "all").length);
-      state.exerciseId = (logged || exercises[0] || {}).id || "";
+      state.exerciseId = String((logged || exercises[0] || {}).id || "");
     }
   }
 
   function selectedExercise() {
     ensureExerciseSelection();
-    return activeExercises().find((exercise) => exercise.id === state.exerciseId) || null;
+    return activeExercises().find((exercise) => String(exercise.id) === String(state.exerciseId)) || null;
   }
 
   function targetFromVariation(variation) {
@@ -211,6 +212,7 @@
     saveExtensionState();
     renderSyncStrip();
     if (state.open && state.tab === "sync") scheduleRender();
+    renderEmbeddedSync(true);
   }
 
   function addSyncHistory(item, status, detail) {
@@ -433,6 +435,8 @@
       ensureExerciseSelection();
       enhanceExistingInterface();
       if (state.open && changed) scheduleRender();
+      if (changed && state.inlineTab !== "overview") renderInlineProgression();
+      if (changed) renderEmbeddedSync(true);
     } catch (_) {
       // The base app owns storage availability messaging. The add-on stays quiet.
     }
@@ -510,7 +514,7 @@
       <button type="button" class="quiet-button" data-action="export-csv">Export this view</button>
     </section>
     <section class="forge112-controls">
-      <label><span>Exercise</span><select data-filter="exercise">${activeExercises().map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === exercise.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
+      <label><span>Exercise</span><select data-filter="exercise">${activeExercises().map((item) => `<option value="${escapeHtml(String(item.id))}" ${String(item.id) === String(exercise.id) ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
       <label><span>Variation</span><select data-filter="variation">${variantOptions(exercise, false)}</select></label>
       <label><span>Period</span><select data-filter="period"><option value="28">4 weeks</option><option value="84">12 weeks</option><option value="183">6 months</option><option value="all">All time</option></select></label>
       <label><span>Metric</span><select data-filter="metric"><option value="load">Working load</option><option value="reps">Best reps</option><option value="volume">Volume</option><option value="e1rm">Estimated strength</option></select></label>
@@ -559,7 +563,7 @@
     const methodOptions = Object.entries(Core.METHODS).map(([value, method]) => `<option value="${value}" ${plan.method === value ? "selected" : ""}>${escapeHtml(method.label)}</option>`).join("");
     return `<section class="forge112-intro"><div><p class="eyebrow">Trainer-style progression planner</p><h2>${escapeHtml(exercise.name)}</h2><p>Choose the rule, rep exposure, equipment-sized load step and effort target for this exercise or variation.</p></div></section>
     <section class="forge112-controls forge112-controls-two">
-      <label><span>Exercise</span><select data-filter="exercise">${activeExercises().map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === exercise.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
+      <label><span>Exercise</span><select data-filter="exercise">${activeExercises().map((item) => `<option value="${escapeHtml(String(item.id))}" ${String(item.id) === String(exercise.id) ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
       <label><span>Apply to</span><select data-filter="variation">${variantOptions(exercise, true)}</select></label>
     </section>
     <section class="forge112-grid-two forge112-planner-grid">
@@ -610,7 +614,7 @@
     const muscleRows = Object.entries(weekly.muscles || {}).sort((a, b) => b[1] - a[1]);
     const totalRanges = Math.max(1, weekly.ranges.strength + weekly.ranges.moderate + weekly.ranges.high);
     return `<section class="forge112-intro"><div><p class="eyebrow">Coaching review</p><h2>Training signals, with the reason shown</h2><p>Recommendations stay conservative when performance, recovery or effort information is missing.</p></div></section>
-    <section class="forge112-controls forge112-controls-two"><label><span>Exercise to review</span><select data-filter="exercise">${activeExercises().map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === exercise.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label><label><span>Variation</span><select data-filter="variation">${variantOptions(exercise, false)}</select></label></section>
+    <section class="forge112-controls forge112-controls-two"><label><span>Exercise to review</span><select data-filter="exercise">${activeExercises().map((item) => `<option value="${escapeHtml(String(item.id))}" ${String(item.id) === String(exercise.id) ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label><label><span>Variation</span><select data-filter="variation">${variantOptions(exercise, false)}</select></label></section>
     <section class="forge112-stat-grid forge112-coach-stats">
       <article><span>Low-rep sets</span><strong>${weekly.ranges.strength}</strong><small>${Math.round(weekly.ranges.strength / totalRanges * 100)}% at 1–5 reps</small></article>
       <article><span>Moderate-rep sets</span><strong>${weekly.ranges.moderate}</strong><small>${Math.round(weekly.ranges.moderate / totalRanges * 100)}% at 6–12 reps</small></article>
@@ -641,19 +645,113 @@
     </section>`;
   }
 
+  function progressionPage() {
+    const heading = document.querySelector(".top-bar h1");
+    const main = document.querySelector("main.content");
+    return heading && main && ["Progress", "Progression"].includes(heading.textContent.trim()) ? { heading, main } : null;
+  }
+
+  function restoreProgressionOverview() {
+    document.querySelectorAll('[data-forge-overview-hidden="true"]').forEach((node) => {
+      node.hidden = false;
+      node.removeAttribute("data-forge-overview-hidden");
+    });
+    const content = document.getElementById("forge112-inline-content");
+    if (content) content.remove();
+  }
+
+  function renderInlineProgression() {
+    const page = progressionPage();
+    if (!page) return;
+    const sections = document.getElementById("forge112-progression-sections");
+    if (!sections) return;
+    sections.querySelectorAll("button[data-forge-section]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.forgeSection === state.inlineTab);
+    });
+    if (state.inlineTab === "overview") {
+      restoreProgressionOverview();
+      return;
+    }
+    [...page.main.children].forEach((node) => {
+      if (node === sections || node.id === "forge112-inline-content") return;
+      node.hidden = true;
+      node.setAttribute("data-forge-overview-hidden", "true");
+    });
+    let content = document.getElementById("forge112-inline-content");
+    if (!content) {
+      content = document.createElement("section");
+      content.id = "forge112-inline-content";
+      sections.insertAdjacentElement("afterend", content);
+    }
+    const exercise = selectedExercise();
+    if (!exercise) content.innerHTML = '<div class="forge112-empty"><strong>No exercises found</strong><span>Create an exercise in the existing Exercise library first.</span></div>';
+    else if (state.inlineTab === "planner") content.innerHTML = renderPlanner(exercise);
+    else if (state.inlineTab === "coach") content.innerHTML = renderCoach(exercise);
+    else content.innerHTML = renderProgress(exercise);
+    syncSelectValues(content);
+  }
+
+  function dataSyncPage() {
+    const layout = document.querySelector(".more-layout");
+    if (!layout) return null;
+    const navigation = layout.querySelector(".settings-nav");
+    const content = layout.querySelector(".settings-content");
+    const active = navigation && [...navigation.querySelectorAll(":scope > button")]
+      .find((button) => button.classList.contains("active"));
+    return active && active.textContent.trim().startsWith("Data & sync") && content ? { navigation, content } : null;
+  }
+
+  function renderEmbeddedSync(force) {
+    const page = dataSyncPage();
+    const existing = document.getElementById("forge112-inline-sync");
+    if (!page) {
+      if (existing) existing.remove();
+      return;
+    }
+    const section = existing || document.createElement("section");
+    section.id = "forge112-inline-sync";
+    if (!existing) page.content.appendChild(section);
+    if (force || !section.dataset.rendered) {
+      section.innerHTML = renderSync();
+      section.dataset.rendered = "true";
+    }
+  }
+
+  function openSyncInMore() {
+    const showDataSync = () => {
+      const button = [...document.querySelectorAll(".more-layout .settings-nav > button")]
+        .find((candidate) => candidate.textContent.trim().startsWith("Data & sync"));
+      if (button && !button.classList.contains("active")) button.click();
+      requestAnimationFrame(() => renderEmbeddedSync(true));
+    };
+    const current = document.querySelector(".top-bar h1");
+    if (current && current.textContent.trim() === "More") {
+      showDataSync();
+      return;
+    }
+    const moreButton = baseNavButtons("More")[0];
+    if (moreButton) moreButton.click();
+    requestAnimationFrame(showDataSync);
+  }
+
   function overlayElement() {
     let overlay = document.getElementById("forge112-overlay");
     if (!overlay) {
       overlay = document.createElement("div");
       overlay.id = "forge112-overlay";
       overlay.hidden = true;
-      overlay.innerHTML = `<div class="forge112-shell"><header><div class="forge112-brand"><span>F</span><div><strong>Forge Coach</strong><small>11.2.0 FLAT</small></div></div><nav aria-label="Coach navigation"><button data-tab="progress">Progression</button><button data-tab="planner">Planner</button><button data-tab="coach">Coach</button><button data-tab="sync">Sync</button></nav><button class="forge112-close" type="button" data-action="close" aria-label="Close Forge Coach">×</button></header><main id="forge112-body"></main></div>`;
+      overlay.innerHTML = `<div class="forge112-shell"><header><div class="forge112-brand"><span>F</span><div><strong id="forge112-section-title">Progression</strong><small>11.2.0 FLAT</small></div></div><nav id="forge112-overlay-nav" aria-label="Progression navigation"></nav><button class="forge112-close" type="button" data-action="close" aria-label="Close section">×</button></header><main id="forge112-body"></main></div>`;
       document.body.appendChild(overlay);
     }
     return overlay;
   }
 
   function syncSelectValues(overlay) {
+    const exercise = overlay.querySelector('[data-filter="exercise"]');
+    if (exercise) {
+      const desired = String(state.exerciseId || "");
+      if ([...exercise.options].some((option) => option.value === desired)) exercise.value = desired;
+    }
     const variation = overlay.querySelector('[data-filter="variation"]');
     if (variation) {
       const desired = state.tab === "planner" && state.variation === "all" ? "default" : state.variation;
@@ -672,6 +770,16 @@
     const overlay = overlayElement();
     const exercise = selectedExercise();
     overlay.hidden = false;
+    const syncMode = state.tab === "sync";
+    const title = overlay.querySelector("#forge112-section-title");
+    const nav = overlay.querySelector("#forge112-overlay-nav");
+    if (title) title.textContent = syncMode ? "More" : "Progression";
+    if (nav) {
+      nav.setAttribute("aria-label", syncMode ? "More navigation" : "Progression navigation");
+      nav.innerHTML = syncMode
+        ? '<button data-tab="sync">Sync status</button>'
+        : '<button data-tab="progress">Exercise progress</button><button data-tab="coach">Coach</button><button data-tab="planner">Planner</button>';
+    }
     overlay.querySelectorAll("[data-tab]").forEach((button) => button.classList.toggle("active", button.dataset.tab === state.tab));
     const body = overlay.querySelector("#forge112-body");
     if (!exercise) body.innerHTML = '<div class="forge112-empty"><strong>No exercises found</strong><span>Create an exercise in the existing Exercise library first.</span></div>';
@@ -731,7 +839,8 @@
     extension.plans[planKey(exercise.id, variation)] = plan;
     saveExtensionState();
     setSyncState("idle", "Planner saved locally", `${exercise.name} keeps its own ${Core.METHODS[plan.method].label.toLowerCase()} rule.`);
-    renderOverlay();
+    if (state.inlineTab === "planner" && progressionPage()) renderInlineProgression();
+    else renderOverlay();
   }
 
   function exportCsv() {
@@ -767,19 +876,24 @@
       saveExtensionState();
       processQueue(true);
       renderOverlay();
+      renderEmbeddedSync(true);
     }
     if (target.dataset.action === "retry-one") {
       const item = extension.sync.queue.find((entry) => entry.id === target.dataset.id);
       if (item) { item.status = "pending"; item.nextRetryAt = 0; saveExtensionState(); processQueue(true); renderOverlay(); }
+      renderEmbeddedSync(true);
     }
   }
 
   function handleOverlayChange(event) {
     const filter = event.target.dataset && event.target.dataset.filter;
     if (!filter) return;
-    state[filter] = event.target.value;
+    const nextValue = String(event.target.value || "");
+    if (filter === "exercise") state.exerciseId = nextValue;
+    else state[filter] = nextValue;
     if (filter === "exercise") state.variation = state.tab === "planner" ? "default" : "all";
-    renderOverlay();
+    if (event.target.closest("#forge112-inline-content")) renderInlineProgression();
+    else renderOverlay();
   }
 
   function handleOverlaySubmit(event) {
@@ -788,28 +902,57 @@
     savePlan(event.target);
   }
 
-  function navButton(className, label, icon) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `${className} forge112-launch`;
-    button.innerHTML = `<i>${escapeHtml(icon)}</i><span>${escapeHtml(label)}</span>`;
-    button.addEventListener("click", () => openOverlay("progress"));
-    return button;
+  function baseNavButtons(label) {
+    return [...document.querySelectorAll(".side-nav nav > button, .mobile-nav > button")]
+      .filter((button) => button.textContent.trim().replace(/\s+/g, " ").endsWith(label));
+  }
+
+  function renameProgressNavigation() {
+    baseNavButtons("Progress").forEach((button) => {
+      const label = button.querySelector("span") || button;
+      label.textContent = "Progression";
+      button.setAttribute("aria-label", "Progression");
+    });
+  }
+
+  function installProgressionSections() {
+    const page = progressionPage();
+    const existing = document.getElementById("forge112-progression-sections");
+    if (!page) {
+      restoreProgressionOverview();
+      if (existing) existing.remove();
+      return;
+    }
+    const { heading, main } = page;
+    if (heading.textContent.trim() !== "Progression") heading.textContent = "Progression";
+    let sections = existing;
+    let created = false;
+    if (!sections) {
+      created = true;
+      sections = document.createElement("nav");
+      sections.id = "forge112-progression-sections";
+      sections.className = "forge112-section-nav";
+      sections.setAttribute("aria-label", "Progression sections");
+      sections.innerHTML = '<button type="button" class="active" data-forge-section="overview"><span>01</span><b>Overview</b></button><button type="button" data-forge-section="progress"><span>02</span><b>Exercise progress</b></button><button type="button" data-forge-section="coach"><span>03</span><b>Coach</b></button><button type="button" data-forge-section="planner"><span>04</span><b>Planner</b></button>';
+      sections.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-forge-section]");
+        if (!button) return;
+        state.inlineTab = button.dataset.forgeSection || "overview";
+        state.tab = state.inlineTab === "overview" ? "progress" : state.inlineTab;
+        if (state.tab === "planner" && state.variation === "all") state.variation = "default";
+        if (state.tab !== "planner" && state.variation === "default") state.variation = "all";
+        renderInlineProgression();
+      });
+      main.insertBefore(sections, main.firstChild);
+    }
+    if (created || (state.inlineTab !== "overview" && !document.getElementById("forge112-inline-content"))) renderInlineProgression();
   }
 
   function installLaunchers() {
-    const desktopNav = document.querySelector(".side-nav nav");
-    if (desktopNav && !desktopNav.querySelector(".forge112-launch")) desktopNav.appendChild(navButton("nav-item", "Coach", "↗"));
-    const mobileNav = document.querySelector(".mobile-nav");
-    if (mobileNav && !mobileNav.querySelector(".forge112-launch")) mobileNav.appendChild(navButton("", "Coach", "↗"));
-    const topActions = document.querySelector(".top-actions");
-    if (topActions && !topActions.querySelector(".forge112-sync-button")) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "forge112-sync-button";
-      button.addEventListener("click", () => openOverlay("sync"));
-      topActions.insertBefore(button, topActions.firstChild);
-    }
+    document.querySelectorAll(".forge112-launch, .forge112-sync-button, .forge112-more-sync").forEach((node) => node.remove());
+    renameProgressNavigation();
+    installProgressionSections();
+    renderEmbeddedSync();
     document.querySelectorAll(".brand small").forEach((node) => {
       if (!node.textContent.includes("11.2.0")) node.textContent = "Athlete OS · 11.2.0";
     });
@@ -831,7 +974,7 @@
       strip = document.createElement("button");
       strip.id = "forge112-sync-strip";
       strip.type = "button";
-      strip.addEventListener("click", () => openOverlay("sync"));
+      strip.addEventListener("click", openSyncInMore);
       document.body.appendChild(strip);
     }
     strip.className = `state-${current.code}`;
@@ -884,10 +1027,18 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshDatabase(); processQueue(); } });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape" && state.open) closeOverlay(); });
   document.addEventListener("DOMContentLoaded", () => {
-    const overlay = overlayElement();
-    overlay.addEventListener("click", handleOverlayClick);
-    overlay.addEventListener("change", handleOverlayChange);
-    overlay.addEventListener("submit", handleOverlaySubmit);
+    document.addEventListener("click", (event) => {
+      if (event.target.closest("#forge112-inline-content, #forge112-inline-sync, #forge112-overlay")) handleOverlayClick(event);
+    });
+    document.addEventListener("change", (event) => {
+      if (event.target.closest("#forge112-inline-content, #forge112-inline-sync, #forge112-overlay")) handleOverlayChange(event);
+    });
+    document.addEventListener("input", (event) => {
+      if (event.target.matches('#forge112-inline-content select[data-filter="exercise"], #forge112-overlay select[data-filter="exercise"]')) handleOverlayChange(event);
+    });
+    document.addEventListener("submit", (event) => {
+      if (event.target.closest("#forge112-inline-content, #forge112-overlay")) handleOverlaySubmit(event);
+    });
     const observer = new MutationObserver(() => enhanceExistingInterface());
     observer.observe(document.body, { childList: true, subtree: true });
     refreshDatabase();
