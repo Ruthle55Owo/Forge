@@ -9,9 +9,14 @@
   const DB_NAME = "forge-athlete-os";
   const STORE_NAME = "forge-state";
   const DB_KEY = "primary";
+  const FALLBACK_DB_KEY = "forge_athlete_os_fallback_v11";
   const MAX_SYNC_HISTORY = 60;
+  const POUNDS_PER_KG = 2.2046226218;
+  const PLATES = { kg: [25, 20, 15, 10, 5, 2.5, 1.25], lb: [45, 35, 25, 10, 5, 2.5, 1.25] };
+  const WEEK_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const state = {
     database: null,
+    liveDatabase: null,
     tab: "progress",
     inlineTab: "overview",
     exerciseId: "",
@@ -20,6 +25,7 @@
     metric: "e1rm",
     open: false,
     syncing: false,
+    supersetUpdating: false,
     renderQueued: false,
     databaseStamp: "",
     poll: null
@@ -29,6 +35,7 @@
     return {
       version: Core.VERSION,
       plans: {},
+      equipment: {},
       timing: {
         supersetStarts: {},
         supersetRounds: []
@@ -63,9 +70,10 @@
     const saved = safeParse(storageGet(EXT_KEY), null);
     const fresh = initialExtensionState();
     if (!saved || typeof saved !== "object") return fresh;
-    return {
+    const snapshot = {
       version: Core.VERSION,
       plans: saved.plans && typeof saved.plans === "object" ? saved.plans : {},
+      equipment: saved.equipment && typeof saved.equipment === "object" ? saved.equipment : {},
       timing: {
         ...fresh.timing,
         ...(saved.timing || {}),
@@ -80,13 +88,26 @@
         knownSessions: saved.sync && typeof saved.sync.knownSessions === "object" ? saved.sync.knownSessions : {}
       }
     };
+    let interrupted = false;
+    snapshot.sync.queue = snapshot.sync.queue.filter((item) => item && item.status !== "confirmed").map((item) => {
+      if (item.status !== "uploading") return item;
+      interrupted = true;
+      return { ...item, status: "pending", nextRetryAt: 0 };
+    });
+    if (interrupted) {
+      snapshot.sync.lastState = {
+        code: "pending", label: "Pending upload",
+        detail: "Forge will resume the interrupted upload.", at: new Date().toISOString()
+      };
+    }
+    return snapshot;
   }
 
   let extension = loadExtensionState();
 
   function saveExtensionState() {
     extension.version = Core.VERSION;
-    storageSet(EXT_KEY, JSON.stringify(extension));
+    return storageSet(EXT_KEY, JSON.stringify(extension));
   }
 
   function escapeHtml(value) {
@@ -145,14 +166,20 @@
   }
 
   async function readDatabase() {
-    const database = await openDatabase();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE_NAME, "readonly");
-      const request = transaction.objectStore(STORE_NAME).get(DB_KEY);
-      request.onsuccess = () => resolve(request.result || null);
-      request.onerror = () => reject(request.error || new Error("Unable to read Forge storage."));
-      transaction.oncomplete = () => database.close();
-    });
+    const fallback = () => safeParse(storageGet(FALLBACK_DB_KEY), null);
+    try {
+      const database = await openDatabase();
+      const primary = await new Promise((resolve, reject) => {
+        const transaction = database.transaction(STORE_NAME, "readonly");
+        const request = transaction.objectStore(STORE_NAME).get(DB_KEY);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error || new Error("Unable to read Forge storage."));
+        transaction.oncomplete = transaction.onabort = () => database.close();
+      });
+      return Core.latestSavedDatabase(primary, fallback());
+    } catch (_) {
+      return Core.latestSavedDatabase(null, fallback());
+    }
   }
 
   function completedSessions(database) {
@@ -181,7 +208,8 @@
   function targetFromVariation(variation) {
     if (!variation || variation === "all" || variation === "default") return "";
     const separator = variation.indexOf("|");
-    return separator >= 0 ? variation.slice(separator + 1) : "";
+    const target = separator >= 0 ? variation.slice(separator + 1) : "";
+    return target === "unspecified" ? "" : target;
   }
 
   function variantsForExercise(exercise) {
@@ -211,15 +239,16 @@
     let target = targetFromVariation(variation);
     let inferredSets = plannedSets || 3;
     if (!target) {
-      const history = Core.collectExerciseSessions(state.database, exercise.id, "all");
+      const history = Core.matchingWorkouts(state.database, exercise.id, variation === "default" ? "all" : variation);
       const latest = history[history.length - 1];
       const templateRow = (state.database.templates || []).filter((template) => !template.deletedAt)
-        .flatMap((template) => (template.exercises || []).filter((row) => !row.deletedAt && String(row.exerciseId) === String(exercise.id)))
+        .flatMap((template) => (template.exercises || []).filter((row) => !row.deletedAt && String(row.exerciseId) === String(exercise.id) &&
+          (!variation || ["all", "default"].includes(variation) || Core.comparableVariation(Core.sessionVariantKey({ templateId: template.id }, row), variation))))
         .find(Boolean);
       const source = latest && latest.row || templateRow;
       if (source && source.target) target = source.target;
-      if (source && Array.isArray(source.sets) && source.sets.length) inferredSets = source.sets.length;
-      else if (source && Array.isArray(source.setTypes) && source.setTypes.length) inferredSets = source.setTypes.length;
+      if (source && Array.isArray(source.sets) && source.sets.length) inferredSets = source.sets.filter(Core.isWorkSlot).length || inferredSets;
+      else if (source && Array.isArray(source.setTypes) && source.setTypes.length) inferredSets = source.setTypes.filter((type) => Core.isWorkSlot({ type })).length || inferredSets;
     }
     return Core.parsePrescription(target, {
       sets: inferredSets,
@@ -235,7 +264,9 @@
   function planFor(exercise, variation, prescription) {
     const key = planKey(exercise.id, variation);
     const fallback = extension.plans[planKey(exercise.id, "default")] || {};
-    const saved = extension.plans[key] || {};
+    const alternate = !["default", "all", undefined].includes(variation) && Object.keys(extension.plans).find((candidate) =>
+      candidate.startsWith(`${exercise.id}::`) && Core.comparableVariation(candidate.slice(String(exercise.id).length + 2), variation));
+    const saved = extension.plans[key] || extension.plans[alternate] || {};
     const defaults = Core.planDefaults(exercise, prescription);
     if (!fallback.updatedAt && !saved.updatedAt) {
       defaults.method = Core.recommendMethod(state.database, exercise, variation === "default" ? "all" : variation, prescription).method;
@@ -243,7 +274,21 @@
     return { ...defaults, ...fallback, ...saved };
   }
 
+  function progressionForView(exercise, variation, parsed, plan) {
+    const last = Core.matchingWorkouts(state.database, exercise.id, variation === "default" ? "all" : variation).at(-1);
+    const match = ["all", "default"].includes(variation) ? last?.variantKey : variation;
+    return Core.recommendProgression(state.database, exercise, plan, match, parsed);
+  }
+
+  function setTargetsMarkup(recommendation, exercise) {
+    const unit = state.database.settings.weightUnit || "kg";
+    return `<ol class="forge113-targets">${recommendation.setTargets.map((target, index) =>
+      `<li><span>Set ${index + 1}</span><b>${target} ${recommendation.durationTarget ? "sec" : "reps"}</b><small>${escapeHtml(Core.displayedLoad(exercise, recommendation.setLoads[index] ?? null, unit))}</small></li>`).join("")}</ol>`;
+  }
+
   function setSyncState(code, label, detail) {
+    const current = extension.sync.lastState;
+    if (current?.code === code && current.label === label && current.detail === detail) return;
     extension.sync.lastState = { code, label, detail, at: new Date().toISOString() };
     saveExtensionState();
     renderSyncStrip();
@@ -266,11 +311,11 @@
   }
 
   function queueSession(session) {
-    if (!session || !session.id || !session.end) return;
+    if (!session || !session.id || !session.end) return false;
     const stamp = String(session.updatedAt || session.end);
     const existing = extension.sync.queue.find((item) => item.sessionId === session.id && item.sessionStamp === stamp)
       || extension.sync.history.find((item) => item.sessionId === session.id && item.sessionStamp === stamp && item.status === "confirmed");
-    if (existing) return;
+    if (existing) return saveExtensionState();
     const item = {
       id: uid("upload"),
       key: `${session.id}@${stamp}`,
@@ -287,9 +332,10 @@
     };
     extension.sync.queue = Core.upsertQueue(extension.sync.queue, item);
     extension.sync.knownSessions[session.id] = stamp;
-    saveExtensionState();
+    if (!saveExtensionState()) return false;
     setSyncState("pending", "Pending upload", `${item.name} is safe on this device and waiting for cloud confirmation.`);
     processQueue();
+    return true;
   }
 
   function jsonp(url, params, timeout) {
@@ -343,38 +389,53 @@
     if (!config.url || !config.token) throw new Error("Add the Google Sheets URL and token in Data & sync.");
     const session = completedSessions(database).find((entry) => entry.id === item.sessionId);
     if (!session) throw new Error("The completed workout is no longer available locally.");
-    const requestId = uid("request");
+    const stamp = String(session.updatedAt || session.end);
+    const retryRequestId = item.sessionStamp === stamp ? item.requestId : "";
+    const requestId = retryRequestId || uid("request");
+    item.sessionStamp = stamp;
+    item.key = `${session.id}@${stamp}`;
     item.requestId = requestId;
     item.status = "uploading";
     item.attempts += 1;
     item.error = "";
     saveExtensionState();
     setSyncState("uploading", "Uploading", `Sending ${item.name}; local data remains available.`);
-    const empty = () => ({ exercises: [], templates: [], sessions: [], cardio: [], body: [], goals: [] });
-    const changes = empty();
-    changes.sessions = [session];
-    const payload = {
-      action: "syncDelta",
-      token: config.token,
-      requestId,
-      sentAt: new Date().toISOString(),
-      reason: `workout-complete:${session.id}`,
-      app: "Forge Athlete OS",
-      delta: {
-        appVersion: Core.VERSION,
-        deviceId: database.settings.deviceId || session.deviceId || "",
-        changes
+    let manifest;
+    if (retryRequestId) {
+      const previous = await jsonp(config.url, { action: "manifest", token: config.token }, 10000);
+      if (Core.receiptMatches(requestId, previous)) manifest = previous;
+    }
+    if (!manifest) {
+      const payload = {
+        action: "syncDelta",
+        token: config.token,
+        requestId,
+        sentAt: new Date().toISOString(),
+        reason: `workout-complete:${session.id}`,
+        app: "Forge Athlete OS",
+        delta: {
+          appVersion: Core.VERSION,
+          deviceId: database.settings.deviceId || session.deviceId || "",
+          changes: { sessions: [session] }
+        }
+      };
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      try {
+        await fetch(config.url, {
+          method: "POST",
+          mode: "no-cors",
+          cache: "no-store",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          signal: controller.signal,
+          body: JSON.stringify(payload)
+        });
+      } finally {
+        clearTimeout(timeout);
       }
-    };
-    await fetch(config.url, {
-      method: "POST",
-      mode: "no-cors",
-      cache: "no-store",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload)
-    });
-    setSyncState("confirming", "Uploading", "Waiting for the backend to confirm this exact workout request.");
-    const manifest = await confirmReceipt(config.url, config.token, requestId);
+      setSyncState("confirming", "Uploading", "Waiting for the backend to confirm this exact workout request.");
+      manifest = await confirmReceipt(config.url, config.token, requestId);
+    }
     item.status = "confirmed";
     item.confirmedAt = String(manifest.savedAt || new Date().toISOString());
     item.error = "";
@@ -383,27 +444,30 @@
     setSyncState("confirmed", "Cloud confirmed", `${item.name} was acknowledged by the backend.`);
   }
 
-  async function processQueue(force) {
+  async function processQueue(force, itemId) {
     if (state.syncing) return;
-    const pending = extension.sync.queue.find((item) => ["pending", "failed"].includes(item.status) && (force || !item.nextRetryAt || item.nextRetryAt <= Date.now()));
+    const pending = extension.sync.queue.find((item) => (!itemId || item.id === itemId)
+      && ["pending", "failed"].includes(item.status) && (force || !item.nextRetryAt || item.nextRetryAt <= Date.now()));
     if (!pending) return;
     if (!navigator.onLine) {
       setSyncState("pending", "Pending upload", "You are offline. Forge will retry when the connection returns.");
       return;
     }
-    let database;
-    try { database = await readDatabase(); } catch (_) { database = state.database; }
-    const config = database && database.settings && database.settings.sheetSync || {};
-    if (!config.url || !config.token || config.autoPush === false) {
-      const detail = config.autoPush === false ? "Automatic workout uploads are paused in the existing sync settings." : "Add the Google Sheets URL and token in Data & sync, then retry.";
-      setSyncState("pending", "Pending upload", detail);
-      return;
-    }
     state.syncing = true;
     try {
+      const database = await readDatabase() || state.database;
+      const config = database?.settings?.sheetSync || {};
+      if (!config.url || !config.token || (!force && config.autoPush === false)) {
+        const detail = !config.url || !config.token
+          ? "Add the Google Sheets URL and token in Data & sync, then retry."
+          : "Automatic workout uploads are paused in the existing sync settings.";
+        setSyncState("pending", "Pending upload", detail);
+        return;
+      }
       await uploadQueueItem(pending, database);
       extension.sync.queue = extension.sync.queue.filter((item) => item.id !== pending.id);
       saveExtensionState();
+      setTimeout(() => processQueue(), 0);
     } catch (error) {
       pending.status = "failed";
       pending.error = error instanceof Error ? error.message : "Upload failed.";
@@ -414,37 +478,31 @@
     } finally {
       state.syncing = false;
       scheduleRender();
-      if (extension.sync.queue.some((item) => item.status === "pending")) setTimeout(() => processQueue(), 1000);
     }
   }
 
-  function captureFinishIntent() {
+  function captureFinishIntent(sessionId) {
+    if (!sessionId) return;
+    storageSet(FINISH_INTENT_KEY, JSON.stringify({ sessionId, at: new Date().toISOString() }));
     setSyncState("saving", "Saving locally", "Forge is waiting for the completed workout to be safely written on this device.");
-    readDatabase().then((database) => {
-      const active = database && database.activeSession;
-      storageSet(FINISH_INTENT_KEY, JSON.stringify({ sessionId: active && active.id || "", at: new Date().toISOString() }));
-      setTimeout(refreshDatabase, 450);
-      setTimeout(refreshDatabase, 900);
-      setTimeout(refreshDatabase, 1800);
-    }).catch(() => {
-      storageSet(FINISH_INTENT_KEY, JSON.stringify({ sessionId: "", at: new Date().toISOString() }));
-    });
+    setTimeout(refreshDatabase, 300);
   }
 
   function resolveFinishIntent(database) {
     const intent = safeParse(storageGet(FINISH_INTENT_KEY), null);
     if (!intent) return;
     const since = new Date(intent.at || 0).getTime() - 300000;
-    const session = completedSessions(database).find((entry) => entry.id === intent.sessionId)
-      || completedSessions(database).find((entry) => !extension.sync.knownSessions[entry.id] && new Date(entry.end).getTime() >= since);
+    const sessions = completedSessions(database);
+    const session = intent.sessionId
+      ? sessions.find((entry) => entry.id === intent.sessionId)
+      : sessions.find((entry) => !extension.sync.knownSessions[entry.id] && new Date(entry.end).getTime() >= since);
     if (session) {
-      storageRemove(FINISH_INTENT_KEY);
-      queueSession(session);
+      if (queueSession(session)) storageRemove(FINISH_INTENT_KEY);
       return;
     }
     if (Date.now() - new Date(intent.at || 0).getTime() > 15000) {
       storageRemove(FINISH_INTENT_KEY);
-      setSyncState("idle", "Cloud sync ready", "Workout finish was cancelled; no upload was queued.");
+      setSyncState("idle", "Cloud sync ready", "Forge could not verify the completed workout in local storage.");
     }
   }
 
@@ -458,21 +516,27 @@
     }
   }
 
+  function displayDatabase(database) {
+    if (state.database === database) return;
+    const stamp = `${database.meta?.updatedAt || ""}|${(database.sessions || []).length}|${database.activeSession?.updatedAt || ""}`;
+    const changed = state.liveDatabase === database || stamp !== state.databaseStamp;
+    state.databaseStamp = stamp;
+    state.database = database;
+    ensureExerciseSelection();
+    enhanceExistingInterface();
+    if (state.open && changed) scheduleRender();
+    if (changed && state.inlineTab !== "overview") renderInlineProgression();
+    if (changed) renderEmbeddedSync(true);
+  }
+
   async function refreshDatabase() {
     try {
       const database = await readDatabase();
       if (!database) return;
-      const databaseStamp = `${database.meta && database.meta.updatedAt || ""}|${(database.sessions || []).length}|${database.activeSession && database.activeSession.updatedAt || ""}`;
-      const changed = databaseStamp !== state.databaseStamp;
-      state.databaseStamp = databaseStamp;
-      state.database = database;
-      initializeKnownSessions(database);
       resolveFinishIntent(database);
-      ensureExerciseSelection();
-      enhanceExistingInterface();
-      if (state.open && changed) scheduleRender();
-      if (changed && state.inlineTab !== "overview") renderInlineProgression();
-      if (changed) renderEmbeddedSync(true);
+      initializeKnownSessions(database);
+      displayDatabase(state.liveDatabase || database);
+      if (state.liveDatabase) enhanceSupersetControls();
     } catch (_) {
       // The base app owns storage availability messaging. The add-on stays quiet.
     }
@@ -506,14 +570,14 @@
     const x = (index) => points.length === 1 ? width / 2 : padX + index * ((width - padX * 2) / (points.length - 1));
     const y = (value) => height - padY - ((value - min) / (max - min)) * (height - padY * 2);
     const path = points.map((point, index) => `${index ? "L" : "M"}${x(index).toFixed(1)} ${y(Number(point[metric])).toFixed(1)}`).join(" ");
-    const dots = points.map((point, index) => `<circle cx="${x(index).toFixed(1)}" cy="${y(Number(point[metric])).toFixed(1)}" r="5"><title>${escapeHtml(formatDate(point.session.date))}: ${escapeHtml(formatNumber(point[metric], 1))} ${escapeHtml(metricUnit(metric, unit))}</title></circle>`).join("");
+    const dots = points.map((point, index) => `<circle cx="${x(index).toFixed(1)}" cy="${y(Number(point[metric])).toFixed(1)}" r="5"><title>${escapeHtml(formatDate(point.session.date))}: ${escapeHtml(formatNumber(metric === "reps" ? point[metric] : Core.displayNumber(point[metric], unit), 1))} ${escapeHtml(metricUnit(metric, unit))}</title></circle>`).join("");
     const dateLabels = points.length > 1 ? `<text x="${padX}" y="252">${escapeHtml(formatDate(points[0].session.date))}</text><text x="${width - padX}" y="252" text-anchor="end">${escapeHtml(formatDate(points[points.length - 1].session.date))}</text>` : `<text x="${width / 2}" y="252" text-anchor="middle">${escapeHtml(formatDate(points[0].session.date))}</text>`;
     return `<div class="forge112-chart" role="img" aria-label="${escapeHtml(metricLabel(metric))} over time">
       <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
         <line x1="${padX}" y1="${padY}" x2="${padX}" y2="${height - padY}"></line>
         <line x1="${padX}" y1="${height - padY}" x2="${width - padX}" y2="${height - padY}"></line>
-        <text x="${padX + 3}" y="${padY - 7}">${escapeHtml(formatNumber(max, 1))}</text>
-        <text x="${padX + 3}" y="${height - padY - 7}">${escapeHtml(formatNumber(min, 1))}</text>
+        <text x="${padX + 3}" y="${padY - 7}">${escapeHtml(formatNumber(metric === "reps" ? max : Core.displayNumber(max, unit), 1))}</text>
+        <text x="${padX + 3}" y="${height - padY - 7}">${escapeHtml(formatNumber(metric === "reps" ? min : Core.displayNumber(min, unit), 1))}</text>
         ${dateLabels}
         <path d="${path}"></path>${dots}
       </svg>
@@ -528,9 +592,9 @@
       const timeline = new Map(Core.sessionSetTimeline(point.session).map((entry) => [String(entry.setId), entry.durationSeconds]));
       const exerciseTiming = Core.sessionExerciseDurations(point.session)[String(exercise.id)];
       return `<details ${pointIndex < 3 ? "open" : ""}>
-        <summary><span><strong>${escapeHtml(formatDate(point.session.date))}</strong><small>${escapeHtml(point.session.name)} · ${escapeHtml(point.row.target || "No saved target")}</small></span><span>${formatNumber(point.volume, 0)} ${escapeHtml(unit)}·reps${exerciseTiming && exerciseTiming.seconds ? ` · ${escapeHtml(formatDurationSeconds(exerciseTiming.seconds))}` : ""}${delta === null ? "" : ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)}% e1RM`}</span></summary>
+        <summary><span><strong>${escapeHtml(formatDate(point.session.date))}</strong><small>${escapeHtml(point.session.name)} · ${escapeHtml(point.row.target || "No saved target")}</small></span><span>${formatNumber(Core.displayNumber(point.volume, unit), 0)} ${escapeHtml(unit)}·reps${exerciseTiming && exerciseTiming.seconds ? ` · ${escapeHtml(formatDurationSeconds(exerciseTiming.seconds))}` : ""}${delta === null ? "" : ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)}% e1RM`}</span></summary>
         <div class="forge112-table-wrap"><table><thead><tr><th>Set</th><th>Type</th><th>Load</th><th>Reps</th><th>Time</th><th>Volume</th><th>e1RM</th><th>RIR</th><th>RPE</th></tr></thead><tbody>
-          ${point.sets.map((value, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(value.set.type || "working")}</td><td>${formatNumber(value.rawLoad, 1)} ${escapeHtml(unit)}</td><td>${formatNumber(value.reps, 0)}</td><td>${escapeHtml(formatDurationSeconds(timeline.get(String(value.set.id))))}</td><td>${formatNumber(value.volume, 0)}</td><td>${value.e1rm === null ? "—" : formatNumber(value.e1rm, 1)}</td><td>${escapeHtml(value.set.rir === "" ? "—" : value.set.rir)}</td><td>${escapeHtml(value.set.rpe === "" ? "—" : value.set.rpe)}</td></tr>`).join("")}
+          ${point.sets.map((value, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(value.set.type || "working")}</td><td>${formatNumber(Core.displayNumber(value.rawLoad, unit), 1)} ${escapeHtml(unit)}</td><td>${formatNumber(value.reps, 0)}</td><td>${escapeHtml(formatDurationSeconds(timeline.get(String(value.set.id))))}</td><td>${formatNumber(Core.displayNumber(value.volume, unit), 0)}</td><td>${value.e1rm === null ? "—" : formatNumber(Core.displayNumber(value.e1rm, unit), 1)}</td><td>${escapeHtml(value.set.rir === "" ? "—" : value.set.rir)}</td><td>${escapeHtml(value.set.rpe === "" ? "—" : value.set.rpe)}</td></tr>`).join("")}
         </tbody></table></div>
         ${point.session.notes || point.row.notes ? `<p class="forge112-notes">${escapeHtml([point.row.notes, point.session.notes].filter(Boolean).join(" · "))}</p>` : ""}
       </details>`;
@@ -545,7 +609,7 @@
     const plateau = Core.detectPlateau(series);
     const parsed = parsedFor(exercise, state.variation);
     const plan = planFor(exercise, state.variation, parsed);
-    const recommendation = Core.recommendProgression(state.database, exercise, plan, state.variation, parsed);
+    const recommendation = progressionForView(exercise, state.variation, parsed, plan);
     const latest = series[series.length - 1];
     return `<section class="forge112-intro">
       <div><p class="eyebrow">Exercise progression</p><h2>${escapeHtml(exercise.name)}</h2><p>Load, reps, volume, estimated strength, complete working sets and variation-specific targets.</p></div>
@@ -558,14 +622,14 @@
       <label><span>Metric</span><select data-filter="metric"><option value="load">Working load</option><option value="reps">Best reps</option><option value="volume">Volume</option><option value="e1rm">Estimated strength</option></select></label>
     </section>
     <section class="forge112-stat-grid">
-      <article><span>Heaviest load</span><strong>${records.load ? `${formatNumber(records.load.rawLoad, 1)} ${escapeHtml(unit)}` : "—"}</strong><small>${records.load ? formatDate(records.load.date) : "No matching set"}</small></article>
+      <article><span>Heaviest load</span><strong>${records.load ? `${formatNumber(Core.displayNumber(records.load.rawLoad, unit), 1)} ${escapeHtml(unit)}` : "—"}</strong><small>${records.load ? formatDate(records.load.date) : "No matching set"}</small></article>
       <article><span>Best reps</span><strong>${records.reps ? formatNumber(records.reps.reps, 0) : "—"}</strong><small>${records.reps ? formatDate(records.reps.date) : "No matching set"}</small></article>
-      <article><span>Best volume</span><strong>${records.volume ? formatNumber(records.volume.volume, 0) : "—"}</strong><small>${records.volume ? `${formatDate(records.volume.session.date)} · ${unit}·reps` : "No matching workout"}</small></article>
-      <article><span>Best e1RM</span><strong>${records.e1rm && records.e1rm.e1rm !== null ? `${formatNumber(records.e1rm.e1rm, 1)} ${escapeHtml(unit)}` : "—"}</strong><small>Only external-load sets of 2–12 reps</small></article>
+      <article><span>Best volume</span><strong>${records.volume ? formatNumber(Core.displayNumber(records.volume.volume, unit), 0) : "—"}</strong><small>${records.volume ? `${formatDate(records.volume.session.date)} · ${unit}·reps` : "No matching workout"}</small></article>
+      <article><span>Best e1RM</span><strong>${records.e1rm && records.e1rm.e1rm !== null ? `${formatNumber(Core.displayNumber(records.e1rm.e1rm, unit), 1)} ${escapeHtml(unit)}` : "—"}</strong><small>Only external-load sets of 2–12 reps</small></article>
     </section>
     <section class="forge112-grid-two">
       <article class="forge112-card forge112-trend"><div class="forge112-card-head"><div><p class="eyebrow">${escapeHtml(metricLabel(state.metric))}</p><h3>${escapeHtml(improvement.label)}</h3></div><strong>${improvement.percent === null ? "—" : `${improvement.percent >= 0 ? "+" : ""}${improvement.percent.toFixed(1)}%`}</strong></div>${chartMarkup(series, state.metric, unit)}<p>${escapeHtml(improvement.detail)}</p></article>
-      <article class="forge112-card forge112-next"><p class="eyebrow">Next matching workout</p><h3>${escapeHtml(recommendation.action)}</h3><strong>${escapeHtml(recommendation.loadLabel)} · ${escapeHtml(recommendation.setTargets.join(" / "))} reps</strong><p>${escapeHtml(recommendation.reason)}</p><div class="forge112-signal ${escapeHtml(plateau.level)}"><b>${escapeHtml(plateau.title)}</b><span>${escapeHtml(plateau.detail)}</span></div><small>Configured: ${escapeHtml(Core.formatPrescription(parsed))} · ${escapeHtml(Core.METHODS[recommendation.method].label)}</small></article>
+      <article class="forge112-card forge112-next"><p class="eyebrow">Next matching workout</p><h3>${escapeHtml(recommendation.action)}</h3>${setTargetsMarkup(recommendation, exercise)}<p>${escapeHtml(recommendation.reason)}</p><div class="forge112-signal ${escapeHtml(plateau.level)}"><b>${escapeHtml(plateau.title)}</b><span>${escapeHtml(plateau.detail)}</span></div><small>Configured: ${escapeHtml(Core.formatPrescription(parsed))} · ${escapeHtml(Core.METHODS[recommendation.method].label)}</small></article>
     </section>
     <section class="forge112-card"><div class="forge112-card-head"><div><p class="eyebrow">Full history</p><h3>${series.length} matching workout${series.length === 1 ? "" : "s"}</h3></div><small>${latest ? `Latest ${escapeHtml(formatDate(latest.session.date))}` : "No data"}</small></div>${historyMarkup(series, exercise, unit)}</section>`;
   }
@@ -597,7 +661,7 @@
     const parsed = parsedFor(exercise, plannerVariation);
     const plan = planFor(exercise, plannerVariation, parsed);
     const recommendationVariation = plannerVariation === "default" ? "all" : plannerVariation;
-    const recommendation = Core.recommendProgression(state.database, exercise, plan, recommendationVariation, parsed);
+    const recommendation = progressionForView(exercise, plannerVariation, parsed, plan);
     const methodAdvice = Core.recommendMethod(state.database, exercise, recommendationVariation, parsed);
     const hasSavedPlan = !!(extension.plans[planKey(exercise.id, plannerVariation)]?.updatedAt || extension.plans[planKey(exercise.id, "default")]?.updatedAt);
     const methodOptions = Object.entries(Core.METHODS).map(([value, method]) => `<option value="${value}" ${plan.method === value ? "selected" : ""}>${escapeHtml(method.label)}${methodAdvice.method === value ? " — recommended" : ""}</option>`).join("");
@@ -619,7 +683,7 @@
           <label><span>Working sets</span><input name="sets" type="number" min="1" max="12" value="${escapeHtml(plan.sets)}"></label>
           <label><span>Minimum reps</span><input name="repMin" type="number" min="1" max="100" value="${escapeHtml(plan.repMin)}"></label>
           <label><span>Maximum reps</span><input name="repMax" type="number" min="1" max="100" value="${escapeHtml(plan.repMax)}"></label>
-          <label><span>Load increase (${escapeHtml(state.database.settings.weightUnit || "kg")})</span><input name="increment" inputmode="decimal" type="number" min="0" step="0.1" value="${escapeHtml(plan.increment)}"></label>
+          <label><span>Load increase (${escapeHtml(state.database.settings.weightUnit || "kg")})</span><input name="increment" inputmode="decimal" type="number" min="0" step="any" value="${Core.displayNumber(plan.increment, loggerUnit())}"></label>
           <label><span>Effort measure</span><select name="effortMode"><option value="rir" ${plan.effortMode !== "rpe" ? "selected" : ""}>RIR</option><option value="rpe" ${plan.effortMode === "rpe" ? "selected" : ""}>RPE</option></select></label>
           <label><span>Target RIR</span><input name="targetRir" type="number" min="0" max="8" step="0.5" value="${escapeHtml(plan.targetRir)}"></label>
           <label><span>Maximum RPE</span><input name="targetRpe" type="number" min="1" max="10" step="0.5" value="${escapeHtml(plan.targetRpe)}"></label>
@@ -631,7 +695,7 @@
         <button class="primary-button" type="submit">Save progression rule</button>
       </form>
       <div class="forge112-stack">
-        <article class="forge112-card forge112-next"><p class="eyebrow">Recommended next target</p><h3>${escapeHtml(recommendation.action)}</h3><strong>${escapeHtml(recommendation.loadLabel)} · ${escapeHtml(recommendation.setTargets.join(" / "))} reps</strong><p>${escapeHtml(recommendation.reason)}</p><small>${escapeHtml(recommendation.caution)}</small></article>
+        <article class="forge112-card forge112-next"><p class="eyebrow">Recommended next target</p><h3>${escapeHtml(recommendation.action)}</h3>${setTargetsMarkup(recommendation, exercise)}<p>${escapeHtml(recommendation.reason)}</p><small>${escapeHtml(recommendation.caution)}</small></article>
         <article class="forge112-card"><p class="eyebrow">How this fits the plan</p><h3>Complement, don’t duplicate</h3><p>${escapeHtml(complementText(exercise, plan))}</p></article>
       </div>
     </section>
@@ -649,13 +713,31 @@
     return { level: "good", title: "No strong recovery warning", detail: "Recent check-in data does not justify reducing the plan automatically. Reassess after the first set." };
   }
 
+  function trainingCalendarMarkup() {
+    const days = Core.trainingCalendar(state.database);
+    const workouts = days.reduce((total, day) => total + day.workouts, 0);
+    const sets = days.reduce((total, day) => total + day.sets, 0);
+    const weeks = Array.from({ length: 4 }, (_, index) => {
+      const week = days.slice(index * 7, (index + 1) * 7);
+      return `<div class="forge113-week"><span>${escapeHtml(formatDate(week[0].date))}</span><ol>
+        ${week.map((day) => {
+          const label = `${formatDate(day.date)} · ${day.workouts} workouts · ${day.sets} working sets`;
+          return `<li data-activity="${day.sets ? Math.min(4, Math.ceil(day.sets / 5)) : 0}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><span>${Number(day.date.slice(-2))}</span></li>`;
+        }).join("")}</ol></div>`;
+    }).join("");
+    return `<section class="forge112-card forge113-activity">
+      <div class="forge112-card-head"><div><p class="eyebrow">Last 28 days</p><h3>Training consistency</h3></div><strong>${workouts} workouts · ${sets} working sets</strong></div>
+      <div class="forge113-weeks">${weeks}</div>
+    </section>`;
+  }
+
   function renderCoach(exercise) {
     const weekly = Core.weeklyBalance(state.database);
     const series = Core.exerciseSeries(state.database, exercise, state.variation, 84);
     const plateau = Core.detectPlateau(series);
     const recovery = readinessSignals();
     const parsed = parsedFor(exercise, state.variation);
-    const recommendation = Core.recommendProgression(state.database, exercise, planFor(exercise, state.variation, parsed), state.variation, parsed);
+    const recommendation = progressionForView(exercise, state.variation, parsed, planFor(exercise, state.variation, parsed));
     const muscleRows = Object.entries(weekly.muscles || {}).sort((a, b) => b[1] - a[1]);
     const totalRanges = Math.max(1, weekly.ranges.strength + weekly.ranges.moderate + weekly.ranges.high);
     return `<section class="forge112-intro"><div><p class="eyebrow">Coaching review</p><h2>Training signals, with the reason shown</h2><p>Recommendations stay conservative when performance, recovery or effort information is missing.</p></div></section>
@@ -666,6 +748,7 @@
       <article><span>High-rep sets</span><strong>${weekly.ranges.high}</strong><small>${Math.round(weekly.ranges.high / totalRanges * 100)}% at 13+ reps</small></article>
       <article><span>Weekly hard sets</span><strong>${weekly.ranges.strength + weekly.ranges.moderate + weekly.ranges.high}</strong><small>Warm-ups excluded</small></article>
     </section>
+    ${trainingCalendarMarkup()}
     <section class="forge112-grid-two">
       <article class="forge112-card"><p class="eyebrow">Plateau check · ${escapeHtml(exercise.name)}</p><h3>${escapeHtml(plateau.title)}</h3><p>${escapeHtml(plateau.detail)}</p><div class="forge112-signal ${escapeHtml(plateau.level)}"><b>${escapeHtml(recommendation.action)}</b><span>${escapeHtml(recommendation.reason)}</span></div></article>
       <article class="forge112-card"><p class="eyebrow">Fatigue & recovery</p><h3>${escapeHtml(recovery.title)}</h3><p>${escapeHtml(recovery.detail)}</p><small>No medical diagnosis is inferred from workout or check-in data.</small></article>
@@ -675,7 +758,7 @@
 
   function renderSync() {
     const queue = extension.sync.queue;
-    const config = state.database.settings && state.database.settings.sheetSync || {};
+    const config = state.database?.settings?.sheetSync || {};
     const last = extension.sync.lastState;
     return `<section class="forge112-intro"><div><p class="eyebrow">Local-first cloud receipts</p><h2>Workout sync status</h2><p>A sent request is never labelled successful until the backend returns the same request ID.</p></div><button type="button" class="primary-button" data-action="retry-all">Retry pending</button></section>
     <section class="forge112-stat-grid forge112-sync-stats">
@@ -864,12 +947,13 @@
     const data = new FormData(form);
     const variation = state.variation || "default";
     const numeric = (name, fallback) => Core.number(data.get(name), fallback);
+    const unitFactor = state.database.settings.weightUnit === "lb" ? POUNDS_PER_KG : 1;
     const plan = {
       method: String(data.get("method") || "double"),
       sets: Math.max(1, Math.min(12, Math.round(numeric("sets", 3)))),
       repMin: Math.max(1, Math.round(numeric("repMin", 6))),
       repMax: Math.max(1, Math.round(numeric("repMax", 12))),
-      increment: Math.max(0, numeric("increment", exercise.increment || 0)),
+      increment: Math.max(0, numeric("increment", (exercise.increment || 0) * unitFactor) / unitFactor),
       effortMode: String(data.get("effortMode") || "rir"),
       targetRir: Math.max(0, numeric("targetRir", 2)),
       targetRpe: Math.max(1, Math.min(10, numeric("targetRpe", 8))),
@@ -937,18 +1021,13 @@
     if (target.dataset.action === "close") closeOverlay();
     if (target.dataset.action === "export-csv") exportCsv();
     if (target.dataset.action === "apply-recommended-method") applyRecommendedMethod(target.dataset.method);
-    if (target.dataset.action === "retry-all") {
-      extension.sync.queue.forEach((item) => { if (item.status !== "confirmed") { item.status = "pending"; item.nextRetryAt = 0; } });
-      saveExtensionState();
-      processQueue(true);
-      renderOverlay();
-      renderEmbeddedSync(true);
-    }
-    if (target.dataset.action === "retry-one") {
-      const item = extension.sync.queue.find((entry) => entry.id === target.dataset.id);
-      if (item) { item.status = "pending"; item.nextRetryAt = 0; saveExtensionState(); processQueue(true); renderOverlay(); }
-      renderEmbeddedSync(true);
-    }
+    if (target.dataset.action === "retry-all") retryAllUploads();
+    if (target.dataset.action === "retry-one" && target.dataset.id) processQueue(true, target.dataset.id);
+  }
+
+  async function retryAllUploads() {
+    if (state.syncing) return;
+    for (const item of extension.sync.queue.slice()) await processQueue(true, item.id);
   }
 
   function handleOverlayChange(event) {
@@ -1020,8 +1099,10 @@
     installProgressionSections();
     renderEmbeddedSync();
     document.querySelectorAll(".brand small").forEach((node) => {
-      if (!node.textContent.includes("11.2.0")) node.textContent = "Athlete OS · 11.2.0";
+      const label = `Athlete OS · ${Core.VERSION}`;
+      if (node.textContent !== label) node.textContent = label;
     });
+    renderTrainingWeek();
     renderSyncStrip();
   }
 
@@ -1032,7 +1113,10 @@
     if (topButton) {
       topButton.className = `forge112-sync-button state-${current.code}`;
       const topMarkup = `<span></span><b>${escapeHtml(current.label)}</b>${pending ? `<em>${pending}</em>` : ""}`;
-      if (topButton.innerHTML !== topMarkup) topButton.innerHTML = topMarkup;
+      if (topButton.dataset.renderSignature !== topMarkup) {
+        topButton.innerHTML = topMarkup;
+        topButton.dataset.renderSignature = topMarkup;
+      }
       topButton.title = current.detail;
     }
     let strip = document.getElementById("forge112-sync-strip");
@@ -1046,229 +1130,628 @@
     strip.className = `state-${current.code}`;
     strip.hidden = current.code === "idle" && !pending;
     const stripMarkup = `<span></span><strong>${escapeHtml(current.label)}</strong><small>${escapeHtml(current.detail)}</small>`;
-    if (strip.innerHTML !== stripMarkup) strip.innerHTML = stripMarkup;
+    if (strip.dataset.renderSignature !== stripMarkup) {
+      strip.innerHTML = stripMarkup;
+      strip.dataset.renderSignature = stripMarkup;
+    }
+  }
+
+  function loggerUnit() {
+    return state.database.settings?.weightUnit === "lb" ? "lb" : "kg";
+  }
+
+  function updateTraining(edit) {
+    window.dispatchEvent(new CustomEvent("forge:update-training", { detail: edit }));
+    window.setTimeout(refreshDatabase, 180);
+  }
+
+  function planTemplates() {
+    return (state.database?.templates || []).filter((template) => !template.deletedAt);
+  }
+
+  function renderTrainingWeek() {
+    if (!state.database) return;
+    const board = document.querySelector("[data-forge-week-board]");
+    const todayRun = document.querySelector("[data-forge-today-run]");
+    if (!board && !todayRun) return;
+    const settings = state.database.settings;
+    const week = Core.trainingWeek(settings.weeklyPlan);
+    const today = (new Date().getDay() + 6) % 7;
+    if (todayRun) {
+      const run = week[today].run;
+      const markup = run ? `<div><span class="eyebrow">Scheduled run</span><strong>${Core.RUN_TYPES[run.runType]}</strong></div>
+        <button type="button" class="quiet-button" data-forge-open-plan>View week</button>` : "";
+      if (todayRun.forgeMarkup !== markup) {
+        todayRun.forgeMarkup = markup;
+        todayRun.hidden = !run;
+        todayRun.innerHTML = markup;
+      }
+    }
+    if (!board) return;
+    const templates = planTemplates();
+    const names = new Map(templates.map(({ id, name }) => [id, name]));
+    const gym = Core.activeGymProfile(settings);
+    const lifts = week.filter((day) => names.has(day.template?.templateId)).length;
+    const runs = week.filter((day) => day.run).length;
+    const move = (day, slot, name) => `<select aria-label="Move ${name} from ${WEEK_DAYS[day]}" data-forge-week-move="${slot}" data-day="${day}">
+      <option value="">Move ${name.toLowerCase()}</option>
+      ${WEEK_DAYS.map((label, i) => i === day ? "" : `<option value="${i}">${label}${week[i][slot] ? " (swap)" : ""}</option>`).join("")}</select>`;
+    const markup = `<div class="forge115-week-top">
+      <div><h2>Weekly training</h2><p>${lifts} ${lifts === 1 ? "lift" : "lifts"} · ${runs} ${runs === 1 ? "run" : "runs"}</p></div>
+      <div><button type="button" class="quiet-button" data-forge-hybrid ${templates.length ? "" : "disabled"}>3 lifts + 3 runs</button>
+        <button type="button" class="quiet-button" data-forge-equipment>${escapeHtml(gym?.name || "Gym equipment")}</button></div>
+      </div><div class="forge115-week-grid">${week.map(({ day, template, run }) => {
+      const id = template?.templateId || "";
+      const label = WEEK_DAYS[day];
+      return `<article class="${day === today ? "is-today" : ""}" ${day === today ? 'aria-current="date"' : ""}>
+        <h3>${label}</h3>
+        <label>Lift<select data-forge-week-slot="template" data-day="${day}" aria-label="${label} lift">
+          <option value="">None</option>${id && !names.has(id) ? '<option value="" selected disabled>Template unavailable</option>' : ""}
+          ${templates.map((item) => `<option value="${escapeHtml(item.id)}" ${id === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}
+        </select></label>
+        <label>Run<select data-forge-week-slot="run" data-day="${day}" aria-label="${label} run"><option value="">None</option>
+          ${Object.entries(Core.RUN_TYPES).map(([key, name]) => `<option value="${key}" ${run?.runType === key ? "selected" : ""}>${name}</option>`).join("")}
+        </select></label>
+        ${names.has(id) ? move(day, "template", "Lift") : ""}${run ? move(day, "run", "Run") : ""}
+        ${names.has(id) ? `<button type="button" class="primary-button" data-forge-start-lift="${escapeHtml(id)}">Start lift</button>` : ""}
+      </article>`;
+    }).join("")}</div>`;
+    if (board.forgeMarkup !== markup) {
+      const focus = document.activeElement;
+      const focusKey = board.contains(focus) ? focus.getAttribute("aria-label") : "";
+      board.forgeMarkup = markup;
+      board.innerHTML = markup;
+      if (focusKey) [...board.querySelectorAll("select")].find((select) => select.getAttribute("aria-label") === focusKey)?.focus({ preventScroll: true });
+    }
+  }
+
+  function createTrainingDialog(opener, id, title, html) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "forge113-tools forge115-dialog";
+    dialog.setAttribute("aria-labelledby", id);
+    dialog.innerHTML = `<form method="dialog" class="forge113-tools-heading"><h2 id="${id}">${title}</h2>
+      <button type="submit" class="quiet-button">Close</button></form>${html}`;
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    }, { once: true });
+    document.body.append(dialog);
+    return dialog;
+  }
+
+  function confirmTrainingWrite(dialog, match, success, failed) {
+    const deadline = Date.now() + 7000;
+    async function check() {
+      if (!dialog.open) return;
+      const saved = await readDatabase().catch(() => null);
+      if (!dialog.open) return;
+      if (saved && match(saved)) {
+        refreshDatabase();
+        success(saved);
+      } else if (Date.now() < deadline) {
+        window.setTimeout(check, 250);
+      } else {
+        failed();
+      }
+    }
+    window.setTimeout(check, 200);
+  }
+
+  function showHybridWeek(opener) {
+    const templates = planTemplates();
+    if (!templates.length) return;
+    const week = Core.trainingWeek(state.database.settings.weeklyPlan);
+    const existing = week.flatMap((day) => day.template ? [day.template.templateId] : []);
+    const dialog = createTrainingDialog(opener, "forge115-hybrid-title", "3 lifts + 3 runs", `
+      <p>Apply a new weekly layout. This replaces your current scheduled lifts and runs.</p>
+      <form class="forge115-form" data-forge-hybrid-form>
+        ${["Monday lift", "Wednesday lift", "Friday lift"].map((label, index) => {
+          const candidate = existing[index] || templates[Math.min(index, templates.length - 1)].id;
+          return `<label>${label}<select name="lift" required>${templates.map((item) =>
+            `<option value="${escapeHtml(item.id)}" ${item.id === candidate ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>`;
+        }).join("")}
+        <p>Tue easy run · Thu intervals · Sat long run · Sun open</p>
+        <p role="status"></p><button type="submit" class="primary-button">Apply weekly layout</button>
+      </form>`);
+    const form = dialog.querySelector("[data-forge-hybrid-form]");
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const templates = new FormData(form).getAll("lift");
+      const button = form.querySelector("button");
+      const status = form.querySelector("[role=status]");
+      button.disabled = true;
+      status.textContent = "Saving weekly layout…";
+      updateTraining({ area: "week", kind: "hybrid", templates });
+      confirmTrainingWrite(dialog, (database) => {
+        const schedule = Core.trainingWeek(database.settings.weeklyPlan);
+        return templates.every((id, i) => schedule[i * 2].template?.templateId === id && schedule[i * 2 + 1].run?.runType === Object.keys(Core.RUN_TYPES)[i]);
+      }, () => dialog.close(), () => { button.disabled = false; status.textContent = "The layout could not be confirmed. Try again."; });
+    });
+    dialog.showModal();
+  }
+
+  function liveRecommendation(context) {
+    const { session, row, exercise } = context;
+    const workingCount = row.sets.filter(Core.isWorkSlot).length || 1;
+    const variation = Core.sessionVariantKey(session, row);
+    const parsed = Core.parsePrescription(row.target, { sets: workingCount, min: exercise.repMin, max: exercise.repMax });
+    const plan = planFor(exercise, variation, parsed);
+    if (!extension.plans[planKey(exercise.id, variation)]?.updatedAt && plan.method !== "manual") {
+      Object.assign(plan, { usePrescription: true, sets: Math.max(workingCount, parsed.minSets), requiredSets: parsed.minSets,
+        totalGoal: parsed.ranges.slice(0, parsed.minSets).reduce((total, range) => total + range.max, 0) });
+    }
+    if (!plan.updatedAt) plan.targetRir = Core.number(row.targetRir, plan.targetRir);
+    return { plan, recommendation: Core.recommendProgression(state.database, exercise, plan, variation, parsed,
+      { allowAlternate: !!row.swapFromExerciseId }) };
+  }
+
+  function targetEvidenceMarkup(recommendation, exercise) {
+    const { evidence, gate, gymName, durationTarget } = recommendation;
+    const measure = durationTarget ? "sec" : "reps";
+    const rule = gate.increments
+      ? `<p><strong>To progress load</strong> · ${gate.required} working ${gate.required === 1 ? "set" : "sets"} at ${gate.perSet.join(" / ")} ${measure}${gate.total === null ? "" : ` and ${gate.total} total reps`}. Log ${gate.effortMode === "rpe" ? `RPE ≤ ${gate.effort}` : `RIR ≥ ${gate.effort}`} on each set.</p>`
+      : "";
+    const sets = evidence?.sets || [];
+    return `<details class="forge115-evidence"><summary>Why this target?</summary>
+      ${sets.length ? `<p><strong>${evidence.alternate ? "Reference workout" : "Last matching workout"}</strong> · ${escapeHtml(evidence.workout || "Workout")} · ${escapeHtml(formatDate(evidence.date))}</p>
+      <ol>${sets.map(({ number, reps, load, effort }) => `<li><span>Set ${number}</span>
+        <b>${reps} ${measure}${load === null || durationTarget || exercise.loadMode === "reps" ? "" : ` · ${escapeHtml(Core.displayedLoad(exercise, load, loggerUnit()))}`}</b>
+        <small>${effort.rir !== null ? `${effort.rir} RIR` : effort.rpe !== null ? `${effort.rpe} RPE` : "Effort unlogged"}</small></li>`).join("")}</ol>`
+      : "<p>Log a working set to establish a history-based target.</p>"}
+      ${rule}${gymName ? `<p>Equipment · ${escapeHtml(gymName)}</p>` : ""}
+      </details>`;
   }
 
   function enhanceLiveTarget() {
-    if (!state.database || !state.database.activeSession) return;
-    const panel = document.querySelector(".exercise-panel");
-    if (!panel) return;
-    const heading = panel.querySelector(".exercise-heading h2");
-    const callout = panel.querySelector(".coach-callout");
-    if (!heading || !callout) return;
-    const name = heading.textContent.trim();
-    const exercise = (state.database.exercises || []).find((entry) => entry.name === name && !entry.deletedAt);
-    const row = (state.database.activeSession.exercises || []).find((entry) => entry.exerciseId === (exercise && exercise.id))
-      || (state.database.activeSession.exercises || []).find((entry) => entry.name === name);
-    if (!exercise || !row) return;
-    const workingCount = (row.sets || []).filter((set) => !set.deletedAt && set.type !== "warmup").length || 3;
-    const variation = Core.sessionVariantKey(state.database.activeSession, row);
-    const prescription = Core.parsePrescription(row.target, { sets: workingCount, min: exercise.repMin, max: exercise.repMax });
-    const plan = planFor(exercise, variation, prescription);
-    if (!extension.plans[planKey(exercise.id, variation)]) plan.sets = workingCount;
-    const recommendation = Core.recommendProgression(state.database, exercise, plan, variation, prescription);
-    const eyebrow = callout.querySelector(".eyebrow");
-    const strong = callout.querySelector("strong");
-    const small = callout.querySelector("small");
-    const targetText = `${recommendation.loadLabel} · target ${recommendation.setTargets.join(" / ")}`;
-    if (eyebrow && eyebrow.textContent !== recommendation.action) eyebrow.textContent = recommendation.action;
-    if (strong && strong.textContent !== targetText) strong.textContent = targetText;
-    if (small && small.textContent !== recommendation.reason) small.textContent = recommendation.reason;
+    const context = liveWorkoutContext();
+    if (!context) return;
+    const { session, panel, exercise, row } = context;
+    const slot = panel.querySelector("[data-forge-coach]");
+    if (!slot) return;
+    const { plan, recommendation } = liveRecommendation(context);
+    const target = Core.liveSetTarget(row, recommendation, plan);
+    const setCount = row.sets.filter(Core.isWorkSlot).length;
+    const doneCount = row.sets.filter(Core.isWorkingSet).length;
+    const load = target ? Core.displayedLoad(exercise, target.load, loggerUnit()) : "";
+    const headline = !target ? `${doneCount} of ${setCount} logged` : target.target === null ? "Enter hold time" :
+      `${target.target} ${target.field === "duration" ? "sec" : "reps"} <span>·</span> ${escapeHtml(load)}`;
+    const overlap = Core.overlappingSets(state.database, session, row, exercise);
+    const overlapText = overlap >= 3
+      ? `<span class="forge113-overlap">${overlap} overlapping sets already logged</span>` : "";
+    const markup = `<div class="forge113-coach-top">
+      <div><p class="eyebrow">${target ? `Next working set · ${target.number}` : "Working sets"}</p>
+      <strong>${headline}</strong></div>
+      ${target?.canApply ? '<button type="button" data-forge-apply>Fill target</button>' : ""}
+    </div>
+    ${target ? `<p>${escapeHtml(target.reason)}</p>${target.target === null ? "" : targetEvidenceMarkup(recommendation, exercise)}` : ""}
+    <div class="forge113-coach-end"><span>${doneCount}/${setCount} working sets</span>${overlapText}
+      <button type="button" data-forge-training-tools>Warm-up &amp; plates</button>
+    </div>`;
+    if (slot.forgeMarkup !== markup) {
+      const wasOpen = slot.dataset.exerciseId === String(exercise.id) && slot.querySelector(".forge115-evidence")?.open;
+      slot.dataset.exerciseId = String(exercise.id);
+      slot.forgeMarkup = markup;
+      slot.innerHTML = markup;
+      if (wasOpen) {
+        const details = slot.querySelector(".forge115-evidence");
+        if (details) details.open = true;
+      }
+    }
   }
 
   function liveWorkoutContext() {
-    const session = state.database && state.database.activeSession;
-    const panel = document.querySelector(".exercise-panel");
-    const name = panel && panel.querySelector(".exercise-heading h2") && panel.querySelector(".exercise-heading h2").textContent.trim();
-    if (!session || !panel || !name) return null;
-    const exercise = (state.database.exercises || []).find((entry) => !entry.deletedAt && entry.name === name);
-    const row = (session.exercises || []).find((entry) => String(entry.exerciseId) === String(exercise && exercise.id))
-      || (session.exercises || []).find((entry) => entry.name === name);
-    return exercise && row ? { session, panel, exercise, row } : null;
+    const session = state.database?.activeSession;
+    const panel = document.querySelector(".exercise-panel[data-forge-row]");
+    if (!session || !panel || panel.dataset.forgeSession !== String(session.id)) return null;
+    const row = session.exercises.find((item) => String(item.id) === panel.dataset.forgeRow && !item.deletedAt);
+    const exercise = row && state.database.exercises.find((entry) => !entry.deletedAt && String(entry.id) === String(row.exerciseId));
+    return exercise ? { session, panel, exercise, row } : null;
   }
 
-  function previousWorkoutRow(exerciseId) {
-    const sessions = [...(state.database && state.database.sessions || [])]
-      .filter((session) => session && session.end && !session.deletedAt)
-      .sort((a, b) => String(b.end || b.date).localeCompare(String(a.end || a.date)));
-    for (const session of sessions) {
-      const row = (session.exercises || []).find((entry) => String(entry.exerciseId) === String(exerciseId) && !entry.deletedAt);
-      if (row) return row;
+  function editLiveWorkout(context, edit) {
+    const detail = { ...edit, sessionId: context.session.id, rowId: context.row.id };
+    window.dispatchEvent(new CustomEvent("forge:edit-workout", {
+      detail
+    }));
+    return detail.accepted === true;
+  }
+
+  function showExerciseSwap(opener) {
+    const context = liveWorkoutContext();
+    if (!context) return;
+    const { row, exercise, session } = context;
+    const openCount = row.sets.filter((set) => Core.isWorkSlot(set) && !Core.hasLoggedWork(set)).length;
+    if (!openCount) return;
+    const dialog = createTrainingDialog(opener, "forge115-swap-title", "Swap exercise", `
+      <p>${escapeHtml(exercise.name)} · ${openCount} remaining ${openCount === 1 ? "set" : "sets"}</p>
+      <p>Logged sets stay with the original exercise. Unlogged entries start fresh for the replacement.</p>
+      <form class="forge115-form" data-forge-swap-form>
+        <label>Find a replacement<input type="search" name="query" placeholder="Exercise, muscle or equipment" autocomplete="off" autofocus></label>
+        <div class="forge115-swap-results" data-results></div>
+        <p role="status"></p>
+        <button class="primary-button" type="submit" disabled>Swap remaining sets</button>
+      </form>`);
+    const form = dialog.querySelector("[data-forge-swap-form]");
+    const result = form.querySelector("[data-results]");
+    const status = form.querySelector("[role=status]");
+    const button = form.querySelector("button");
+    const search = form.elements.namedItem("query");
+    const newRowId = uid("session-exercise");
+    const logged = new Set(completedSessions(state.database).flatMap((entry) =>
+      (entry.exercises || []).filter((item) => !item.deletedAt && (item.sets || []).some(Core.isWorkingSet))
+        .map((item) => String(item.exerciseId))));
+    function renderResults() {
+      const results = Core.swapOptions(state.database, exercise, search.value);
+      result.innerHTML = results.length ? results.slice(0, 24).map((item) => {
+        return `<label><input type="radio" name="replacement" value="${escapeHtml(item.id)}">
+          <span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.equipment || "Equipment unspecified")}${logged.has(String(item.id)) ? " · logged before" : ""}</small></span></label>`;
+      }).join("") : "<p>No exercises found.</p>";
+      button.disabled = true;
     }
-    return null;
+    search.addEventListener("input", renderResults);
+    result.addEventListener("change", () => { button.disabled = !form.elements.namedItem("replacement")?.value; });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (button.disabled) return;
+      const exerciseId = new FormData(form).get("replacement");
+      if (!exerciseId) return;
+      button.disabled = true;
+      search.disabled = true;
+      result.querySelectorAll("input").forEach((input) => { input.disabled = true; });
+      status.textContent = "Saving replacement…";
+      editLiveWorkout(context, { kind: "swap", newRowId, sourceExerciseId: exercise.id, exerciseId });
+      confirmTrainingWrite(dialog, (database) => database.activeSession?.id === session.id &&
+        database.activeSession.exercises.some((entry) => entry.id === newRowId && entry.exerciseId === exerciseId), () => {
+        dialog.close();
+        const queue = [...document.querySelectorAll("[data-forge-queue-row]")].find((node) => node.dataset.forgeQueueRow === newRowId);
+        queue?.click();
+        window.requestAnimationFrame(() => {
+          const heading = document.querySelector(".exercise-heading h2");
+          heading?.focus({ preventScroll: true });
+          heading?.scrollIntoView({ block: "start" });
+        });
+      }, () => {
+        search.disabled = false;
+        result.querySelectorAll("input").forEach((input) => { input.disabled = false; });
+        button.disabled = false;
+        status.textContent = "The swap could not be confirmed. Make sure the original exercise still has unfinished sets.";
+      });
+    });
+    renderResults();
+    dialog.showModal();
   }
 
-  function displayedInputLoad(value, context) {
-    if (value === "" || value === null || value === undefined) return "";
-    let load = Number(value);
-    if (!Number.isFinite(load)) return String(value);
-    const mode = context.panel.querySelector(".load-entry-switch .active")?.textContent.trim().toLowerCase();
-    if (mode === "total" && ["bodyweight-full", "bodyweight-partial"].includes(context.exercise.loadMode)) {
-      const factor = context.exercise.loadMode === "bodyweight-partial" ? Core.number(context.exercise.bodyweightFactor, 1) : 1;
-      load += Core.number(context.session.bodyweightSnapshot, 0) * factor;
+  function showGymEquipment(opener) {
+    if (!state.database) return;
+    const settings = state.database.settings;
+    const profiles = Core.gymProfiles(settings);
+    const active = Core.activeGymProfile(settings);
+    const dialog = createTrainingDialog(opener, "forge115-gym-title", "Gym equipment", `
+      <p>Recommendations use the available loads in your active profile.</p>
+      <form class="forge115-form" data-forge-gym-form>
+        <label>Saved profile<select name="profile"><option value="">New profile</option>${profiles.map(({ id, name }) =>
+          `<option value="${escapeHtml(id)}" ${active?.id === id ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select></label>
+        <div class="forge115-gym-fields">
+          <label>Gym name<input name="name" required maxlength="64" placeholder="Home gym"></label>
+          <label>Equipment unit<select name="unit"><option value="kg">kg</option><option value="lb">lb</option></select></label>
+          <label class="forge115-wide">Dumbbell weights per hand<input name="dumbbells" placeholder="5, 7.5, 10, 12.5"></label>
+          <label>Empty bar weight<input name="bar" type="number" min="0" max="1000" step="any"></label>
+          <label>Plates per side<input name="plates" placeholder="1.25, 2.5, 5, 10, 20"></label>
+          <label>First cable weight<input name="cableStart" type="number" min="0" max="1000" step="any"></label>
+          <label>Cable increment<input name="cableStep" type="number" min="0.01" max="1000" step="any"></label>
+          <label>Cable maximum (optional)<input name="cableMax" type="number" min="0" max="2000" step="any"></label>
+        </div>
+        <p role="status"></p>
+        <div class="forge115-actions"><button type="submit" class="primary-button">Save &amp; use</button>
+          ${active ? '<button type="button" class="quiet-button" data-default-equipment>Use defaults</button>' : ""}</div>
+      </form>`);
+    const form = dialog.querySelector("[data-forge-gym-form]");
+    const profile = form.elements.namedItem("profile");
+    const status = form.querySelector("[role=status]");
+    const save = form.querySelector("[type=submit]");
+    const defaults = form.querySelector("[data-default-equipment]");
+    const fields = ["name", "unit", "dumbbells", "bar", "plates", "cableStart", "cableStep", "cableMax"];
+    function fill() {
+      const selected = profiles.find((item) => item.id === profile.value);
+      for (const field of fields) {
+        const value = selected?.[field] ?? (field === "unit" ? loggerUnit() : "");
+        form.elements.namedItem(field).value = Array.isArray(value) ? value.join(", ") : value;
+      }
+      status.textContent = selected?.id === active?.id && selected ? "Active profile" : "";
     }
-    if ((state.database.settings && state.database.settings.weightUnit) === "lb") load *= 2.2046226218;
-    return String(Math.round(load * 10) / 10);
+    profile.addEventListener("change", fill);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const data = Object.fromEntries(new FormData(form));
+      const next = Core.normalizeGymProfile({ ...data, id: profile.value || uid("gym") });
+      if (!next || (!next.dumbbells.length && next.bar === null && next.cableStep === null) ||
+        (next.plates.length && next.bar === null)) {
+        status.textContent = "Enter valid equipment loads and include an empty bar weight if you list plates.";
+        return;
+      }
+      save.disabled = true;
+      if (defaults) defaults.disabled = true;
+      status.textContent = "Saving profile…";
+      updateTraining({ area: "gym", kind: "save", profile: next });
+      confirmTrainingWrite(dialog, (database) => JSON.stringify(Core.activeGymProfile(database.settings)) === JSON.stringify(next),
+        () => dialog.close(), () => {
+          save.disabled = false;
+          if (defaults) defaults.disabled = false;
+          status.textContent = "The profile could not be confirmed. Try again.";
+        });
+    });
+    defaults?.addEventListener("click", () => {
+      save.disabled = true;
+      defaults.disabled = true;
+      updateTraining({ area: "gym", kind: "activate", id: "" });
+      confirmTrainingWrite(dialog, (database) => !database.settings.forgeActiveGymId, () => dialog.close(), () => {
+        defaults.disabled = false;
+        save.disabled = false;
+        status.textContent = "The active profile could not be changed. Try again.";
+      });
+    });
+    fill();
+    dialog.showModal();
   }
 
-  function inputForCopy(operation) {
-    const panel = document.querySelector(".exercise-panel");
-    const card = panel && panel.querySelectorAll(".set-card")[operation.setIndex];
-    if (!card) return null;
-    const root = operation.segmentIndex === null
-      ? card.querySelector(".set-card-main")
-      : card.querySelectorAll(".segment-row")[operation.segmentIndex];
-    if (!root) return null;
-    const labels = [...root.querySelectorAll("label")];
-    const wanted = operation.field === "load" ? /weight|assistance|load/i
-      : operation.field === "rir" ? /^rir$/i
-      : operation.field === "restSeconds" ? /rest sec/i
-      : operation.field === "duration" ? /seconds/i
-      : /reps/i;
-    const label = labels.find((candidate) => wanted.test(candidate.querySelector("span, small")?.textContent.trim() || ""));
-    return label && label.querySelector("input");
+  function showWorkoutQueue(opener) {
+    const context = liveWorkoutContext();
+    if (!context) return;
+    const { session, row } = context;
+    const activeRows = session.exercises.filter((item) => !item.deletedAt);
+    const groups = [...new Set(activeRows.map((item) => item.groupId).filter(Boolean))];
+    const dialog = document.createElement("dialog");
+    dialog.className = "forge113-tools forge114-queue-dialog";
+    dialog.setAttribute("aria-labelledby", "forge114-queue-title");
+    dialog.innerHTML = `<form method="dialog" class="forge113-tools-heading">
+        <h2 id="forge114-queue-title">Workout queue</h2>
+        <button type="submit" class="quiet-button">Close</button>
+      </form>
+      <ol>${activeRows.map((item, index) => {
+        const working = item.sets.filter(Core.isWorkSlot);
+        const done = working.filter(Core.isWorkingSet).length;
+        const isActive = item.id === row.id;
+        const group = groups.indexOf(item.groupId);
+        const tag = group >= 0 ? ` · Superset ${group + 1}` : "";
+        return `<li><button type="button" data-forge-jump="${escapeHtml(item.id)}" ${isActive ? 'aria-current="step" autofocus' : ""}>
+          <span>${index + 1}</span><strong>${escapeHtml(item.name || "Exercise")}</strong><small>${done}/${working.length} sets${tag}</small>
+        </button></li>`;
+      }).join("")}</ol>`;
+    let chosen = false;
+    dialog.addEventListener("click", (event) => {
+      const item = event.target.closest("[data-forge-jump]");
+      if (!item) return;
+      const button = [...document.querySelectorAll("[data-forge-queue-row]")].find((entry) =>
+        entry.dataset.forgeQueueRow === item.dataset.forgeJump);
+      if (!button) return;
+      chosen = true;
+      dialog.close();
+      button.click();
+      window.requestAnimationFrame(() => {
+        const heading = document.querySelector(".exercise-heading h2");
+        heading?.focus({ preventScroll: true });
+        heading?.scrollIntoView({ block: "start" });
+      });
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (!chosen && opener.isConnected) opener.focus();
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
-  function commitInputValue(input, value) {
-    if (!input) return;
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-    input.focus();
-    if (setter) setter.call(input, String(value));
-    else input.value = String(value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    input.blur();
+  function showSaveTemplate(opener) {
+    const context = liveWorkoutContext();
+    if (!context) return;
+    const { session } = context;
+    const dialog = document.createElement("dialog");
+    dialog.className = "forge113-tools forge114-template-dialog";
+    dialog.setAttribute("aria-labelledby", "forge114-template-title");
+    dialog.innerHTML = `<form>
+      <div class="forge113-tools-heading">
+        <h2 id="forge114-template-title">Save workout as a template</h2>
+        <button type="button" class="quiet-button" data-close-template>Close</button>
+      </div>
+      <p>Keep the exercise order, set types, targets and supersets for your next workout.</p>
+      <label>Template name<input name="name" required maxlength="80" value="${escapeHtml(session.name || "Workout")}" autofocus></label>
+      <p class="forge114-template-status" role="status"></p>
+      <button type="submit" class="primary-button">Save to Plan</button>
+    </form>`;
+    document.body.append(dialog);
+    const form = dialog.querySelector("form");
+    const status = form.querySelector("[role=status]");
+    const submit = form.querySelector("[type=submit]");
+    const templateId = uid("template");
+    let checking = 0;
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const name = form.elements.namedItem("name").value.trim();
+      if (!name) {
+        status.textContent = "Enter a name for your template.";
+        return;
+      }
+      submit.disabled = true;
+      status.textContent = "Saving template…";
+      editLiveWorkout(context, { kind: "template", templateId, name });
+      const timeLimit = Date.now() + 6000;
+      async function confirmSaved() {
+        const database = await readDatabase().catch(() => null);
+        if (!dialog.open) return;
+        if (database?.templates?.some((entry) => entry.id === templateId)) {
+          status.textContent = "Saved to Plan.";
+          submit.textContent = "Saved";
+          form.elements.namedItem("name").readOnly = true;
+        } else if (Date.now() >= timeLimit) {
+          status.textContent = "Save could not be confirmed. Try again.";
+          submit.disabled = false;
+        } else {
+          checking = window.setTimeout(confirmSaved, 500);
+        }
+      }
+      checking = window.setTimeout(confirmSaved, 500);
+    });
+    dialog.querySelector("[data-close-template]").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      window.clearTimeout(checking);
+      dialog.remove();
+      if (opener.isConnected) opener.focus();
+    }, { once: true });
+    dialog.showModal();
+  }
+
+  function showTrainingTools(opener) {
+    const context = liveWorkoutContext();
+    if (!context) return;
+    const { row, exercise } = context;
+    const profile = Core.activeGymProfile(state.database.settings);
+    const unit = profile?.unit || loggerUnit();
+    const factor = unit === "lb" ? POUNDS_PER_KG : 1;
+    const saved = profile && profile.bar !== null ? { bar: profile.bar, plates: profile.plates.join(", ") } : extension.equipment[unit] || {};
+    const equipment = exercise.equipment || "";
+    const isBarbell = /^barbell/i.test(equipment) && !exercise.loadPerSide;
+    const supportsWarmups = exercise.loadMode === "external" && /barbell|dumbbell|machine|cable|kettlebell/i.test(equipment);
+    const weights = !isBarbell ? Core.loadOptions(exercise, profile)?.map((weight) => weight * factor) : null;
+    const { plan, recommendation } = liveRecommendation(context);
+    const next = Core.liveSetTarget(row, recommendation, plan);
+    const hasWarmup = row.sets.some((set) => !set.deletedAt && !Core.isWorkSlot(set));
+    const canAdd = supportsWarmups && !hasWarmup && !row.sets.some(Core.isWorkingSet);
+    const dialog = document.createElement("dialog");
+    dialog.className = "forge113-tools";
+    dialog.forgeOpener = opener;
+    dialog.setAttribute("aria-labelledby", "forge113-tools-title");
+    dialog.innerHTML = `<form method="dialog" class="forge113-tools-heading">
+      <div><p class="eyebrow">${escapeHtml(exercise.name)}</p><h2 id="forge113-tools-title">Warm-up &amp; plates</h2></div>
+      <button type="submit" class="quiet-button">Close</button>
+    </form>
+    <button type="button" class="quiet-button forge115-equipment-entry" data-forge-equipment>${escapeHtml(profile?.name || "Gym equipment")}</button>
+    <div class="forge113-tools-fields">
+      <label>Target weight (${unit}${exercise.loadPerSide ? " each" : ""})
+        <input data-tool="target" type="number" inputmode="decimal" min="0" max="2000" step="any" value="${next?.load == null ? "" : Core.displayNumber(next.load, unit)}"></label>
+      <label>Empty bar (${unit})<input data-tool="bar" type="number" inputmode="decimal" min="0" max="2000" step="any" value="${escapeHtml(saved.bar ?? (unit === "lb" ? 45 : 20))}"></label>
+      <label class="forge113-wide">Available plate sizes (${unit})<input data-tool="plates" value="${escapeHtml(saved.plates ?? PLATES[unit].join(", "))}"></label>
+    </div>
+    <section class="forge113-tool-result"><h3>Barbell plates per side</h3><p data-tool="plate-result" aria-live="polite"></p></section>
+    ${supportsWarmups ? `<section class="forge113-tool-result"><h3>Warm-up sets</h3><ol class="forge113-targets" data-tool="warmup-result"></ol>
+      <p data-tool="warmup-message">${!canAdd ? hasWarmup ? "Warm-up sets are already in this exercise." : "Warm-up sets can be inserted before logging work." : ""}</p>
+      <button class="primary-button" type="button" data-tool="add-warmups">Add warm-up sets</button></section>` : ""}`;
+    document.body.append(dialog);
+    const field = (name) => dialog.querySelector(`[data-tool="${name}"]`);
+    let warmups = [];
+    function calculate() {
+      const target = field("target").valueAsNumber;
+      const bar = field("bar").valueAsNumber;
+      const plateInput = field("plates").value.trim();
+      const plates = plateInput ? plateInput.split(",").map((item) => Number(item.trim())) : [];
+      const valid = plates.length <= 15 && plates.every((value) => Number.isFinite(value) && value > 0 && value <= 200);
+      const usableBar = field("bar").validity.valid && Number.isFinite(bar);
+      const layout = valid && usableBar ? Core.plateLayout(target, bar, plates) : null;
+      const perSide = layout?.plates.map(([size, count]) => `${count} × ${size} ${unit}`).join(" + ") || "Empty bar";
+      field("plate-result").textContent = !valid ? "Enter up to 15 positive plate sizes separated by commas." :
+        !layout ? "Enter a target at or above the empty bar." :
+          `${perSide} · ${layout.exact ? "" : "closest below target: "}${layout.total} ${unit}`;
+      if (!profile && valid && usableBar) extension.equipment[unit] = { bar, plates: plateInput };
+      if (!supportsWarmups) return;
+      warmups = !field("target").validity.valid || (isBarbell && (!valid || !usableBar)) ? [] :
+        Core.warmupTargets(target, { bar: isBarbell ? bar : null, plates,
+          step: (Core.number(plan.increment, 0) || 2.5) * factor, available: weights });
+      field("warmup-result").innerHTML = warmups.map((set) => `<li><b>${set.reps} reps</b><small>${set.load} ${unit}${exercise.loadPerSide ? " each" : ""}</small></li>`).join("");
+      if (canAdd) field("warmup-message").textContent = warmups.length ? "" : "Enter a working weight with room for lighter warm-up sets.";
+      field("add-warmups").disabled = !canAdd || !warmups.length;
+    }
+    dialog.addEventListener("input", calculate);
+    dialog.addEventListener("close", () => {
+      saveExtensionState();
+      dialog.remove();
+      if (opener.isConnected) opener.focus();
+    }, { once: true });
+    field("add-warmups")?.addEventListener("click", () => {
+      editLiveWorkout(context, { kind: "warmup", sets: warmups.map((set) => ({ ...set, load: set.load / factor })) });
+      dialog.close();
+    });
+    calculate();
+    dialog.showModal();
+  }
+
+  function previousWorkoutRow(context) {
+    const variation = Core.sessionVariantKey(context.session, context.row);
+    return Core.referenceWorkouts(state.database, context.exercise.id, variation, !!context.row.swapFromExerciseId).history.at(-1)?.row;
   }
 
   function copyPreviousWorkout(button) {
+    if (button.disabled) return;
     const context = liveWorkoutContext();
-    const previous = context && previousWorkoutRow(context.exercise.id);
-    if (!context || !previous) {
-      if (button) button.textContent = "No previous workout";
-      return;
-    }
-    const operations = [];
-    (context.row.sets || []).forEach((set, setIndex) => {
-      const old = (previous.sets || [])[setIndex];
-      if (!old) return;
-      ["load", "reps", "duration", "rir"].forEach((field) => {
-        if (old[field] === undefined || old[field] === null) return;
-        operations.push({ setIndex, segmentIndex: null, field, value: field === "load" ? displayedInputLoad(old[field], context) : old[field] });
-      });
-      (set.segments || []).forEach((segment, segmentIndex) => {
-        const oldSegment = (old.segments || [])[segmentIndex];
-        if (!oldSegment) {
-          if (old.load !== undefined && old.load !== null) operations.push({ setIndex, segmentIndex, field: "load", value: displayedInputLoad(old.load, context) });
-          return;
-        }
-        ["load", "reps", "duration", "restSeconds"].forEach((field) => {
-          if (oldSegment[field] === undefined || oldSegment[field] === null) return;
-          operations.push({ setIndex, segmentIndex, field, value: field === "load" ? displayedInputLoad(oldSegment[field], context) : oldSegment[field] });
-        });
-      });
-    });
-    let index = 0;
-    const applyNext = () => {
-      const operation = operations[index++];
-      if (!operation) {
-        const current = document.querySelector("[data-forge-copy-previous]");
-        if (current) {
-          current.textContent = "✓ Previous workout copied";
-          window.setTimeout(() => { if (current.isConnected) current.textContent = "Copy previous workout"; }, 1800);
-        }
-        return;
-      }
-      commitInputValue(inputForCopy(operation), operation.value);
-      window.setTimeout(applyNext, 16);
-    };
-    applyNext();
-  }
-
-  function clusterCardByIndex(index) {
-    return [...document.querySelectorAll(".exercise-panel .set-card.forge112-cluster")]
-      .find((card) => card.dataset.forgeSetIndex === String(index));
-  }
-
-  function syncClusterSegments(index, targetDone, attempts) {
-    const card = clusterCardByIndex(index);
-    if (!card || attempts > 8) return;
-    const mismatch = [...card.querySelectorAll(".segment-row")]
-      .find((row) => row.classList.contains("is-done") !== targetDone);
-    if (!mismatch) return;
-    mismatch.querySelector(".segment-check")?.click();
-    window.setTimeout(() => syncClusterSegments(index, targetDone, attempts + 1), 24);
+    const previous = context && previousWorkoutRow(context);
+    if (!previous || !Core.repeatableSetEntries(context.row, previous.sets, context.exercise).length) return;
+    editLiveWorkout(context, { kind: "repeat", previous: previous.sets });
   }
 
   function supersetKey(sessionId, groupId) {
     return `${sessionId}::${groupId}`;
   }
 
-  function navigateAndToggleRows(rows, roundIndex, targetDone, onComplete) {
-    let index = 0;
-    const next = () => {
-      const row = rows[index++];
-      if (!row) {
-        if (onComplete) onComplete();
-        return;
-      }
-      const allRows = state.database.activeSession && state.database.activeSession.exercises || [];
-      const rowIndex = allRows.findIndex((entry) => entry.id === row.id);
-      const queueButton = document.querySelectorAll(".queue-item")[rowIndex];
-      if (queueButton) queueButton.click();
-      window.setTimeout(() => {
-        const card = document.querySelectorAll(".exercise-panel .set-card")[roundIndex];
-        const complete = card && card.querySelector(".complete-set");
-        if (complete && card.classList.contains("is-done") !== targetDone) complete.click();
-        window.setTimeout(next, 50);
-      }, 50);
-    };
-    next();
+  async function waitForRound(sessionId, entries, done) {
+    const until = Date.now() + 2500;
+    while (Date.now() < until) {
+      const session = state.database?.activeSession;
+      if (session?.id !== sessionId) return null;
+      if (entries.every(({ rowId, setId }) =>
+        session.exercises.find((row) => row.id === rowId)?.sets.find((set) => set.id === setId)?.done === done)) return session;
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+    return null;
   }
 
-  function handleSupersetRound(button) {
+  function supersetRows(context) {
+    return (context.session.exercises || [])
+      .filter((row) => row.groupId === context.row.groupId && !row.deletedAt)
+      .sort((a, b) => Core.number(a.order, 0) - Core.number(b.order, 0));
+  }
+
+  async function handleSupersetRound(button, targetDone) {
     const context = liveWorkoutContext();
-    if (!context || !context.row.groupId) return;
-    const rows = (context.session.exercises || []).filter((row) => row.groupId === context.row.groupId && !row.deletedAt).sort((a, b) => Core.number(a.order, 0) - Core.number(b.order, 0));
-    const roundIndex = Math.max(0, Core.number(button.dataset.round, 1) - 1);
+    if (!context || !context.row.groupId || state.supersetUpdating) return;
+    const rounds = Core.supersetRoundsFor(supersetRows(context));
+    const round = Core.number(button.dataset.round, 0);
+    const entries = rounds[round - 1];
+    if (!entries) return;
     const key = supersetKey(context.session.id, context.row.groupId);
     const started = extension.timing.supersetStarts[key];
-    if (!started || Core.number(started.round, 0) !== roundIndex + 1) {
-      extension.timing.supersetStarts[key] = { round: roundIndex + 1, at: new Date().toISOString() };
+    if (targetDone && started?.round !== round) {
+      extension.timing.supersetStarts[key] = { round, at: new Date().toISOString() };
       saveExtensionState();
       enhanceSupersetControls();
       return;
     }
-    const finishedAt = new Date().toISOString();
-    const durationSeconds = Math.round((new Date(finishedAt).getTime() - new Date(started.at).getTime()) / 1000);
-    navigateAndToggleRows(rows, roundIndex, true, () => {
-      extension.timing.supersetRounds.push({
-        sessionId: context.session.id,
-        groupId: context.row.groupId,
-        round: roundIndex + 1,
-        exerciseIds: rows.map((row) => row.exerciseId),
-        startedAt: started.at,
-        completedAt: finishedAt,
-        durationSeconds: Core.plausibleSetInterval(durationSeconds) ? durationSeconds : null
-      });
+    const pressedAt = new Date().toISOString();
+    const members = entries.map(({ row, set }) => ({ rowId: row.id, setId: set.id }));
+    state.supersetUpdating = true;
+    try {
+      const accepted = editLiveWorkout(context, { kind: "round", groupId: context.row.groupId, round,
+        entries: members, done: targetDone, at: pressedAt });
+      if (!accepted) return;
+      const session = await waitForRound(context.session.id, members, targetDone);
+      if (!session) return;
+      extension.timing.supersetRounds = extension.timing.supersetRounds.filter((entry) => !(entry.sessionId === context.session.id && entry.groupId === context.row.groupId && entry.round === round));
+      if (targetDone) {
+        const seconds = Math.round((Date.parse(pressedAt) - Date.parse(started.at)) / 1000);
+        extension.timing.supersetRounds.push({
+          sessionId: context.session.id, groupId: context.row.groupId, round,
+          exerciseIds: entries.map(({ row }) => row.exerciseId), startedAt: started.at, completedAt: pressedAt,
+          durationSeconds: Core.plausibleSetInterval(seconds) ? seconds : null
+        });
+      }
       extension.timing.supersetRounds = extension.timing.supersetRounds.slice(-300);
-      extension.timing.supersetStarts[key] = { round: roundIndex + 2, at: finishedAt };
+      const updated = Core.supersetRoundsFor(session.exercises.filter((row) => !row.deletedAt && row.groupId === context.row.groupId));
+      const next = updated.findIndex((members) => members.some(({ set }) => !set.done)) + 1;
+      if (next) extension.timing.supersetStarts[key] = { round: next, at: pressedAt };
+      else delete extension.timing.supersetStarts[key];
       saveExtensionState();
-      window.setTimeout(() => { refreshDatabase(); enhanceSupersetControls(); }, 160);
-    });
-  }
-
-  function reopenSupersetRound(button) {
-    const context = liveWorkoutContext();
-    if (!context || !context.row.groupId) return;
-    const rows = (context.session.exercises || []).filter((row) => row.groupId === context.row.groupId && !row.deletedAt).sort((a, b) => Core.number(a.order, 0) - Core.number(b.order, 0));
-    const roundIndex = Math.max(0, Core.number(button.dataset.round, 1) - 1);
-    const key = supersetKey(context.session.id, context.row.groupId);
-    navigateAndToggleRows(rows, roundIndex, false, () => {
-      extension.timing.supersetRounds = extension.timing.supersetRounds.filter((round) => !(round.sessionId === context.session.id && round.groupId === context.row.groupId && round.round === roundIndex + 1));
-      extension.timing.supersetStarts[key] = { round: roundIndex + 1, at: new Date().toISOString() };
-      saveExtensionState();
-      window.setTimeout(() => refreshDatabase(), 160);
-    });
+    } finally {
+      state.supersetUpdating = false;
+      enhanceSupersetControls();
+    }
   }
 
   function enhanceSupersetControls() {
@@ -1278,20 +1761,28 @@
       if (existing) existing.remove();
       return;
     }
-    const rows = (context.session.exercises || []).filter((row) => row.groupId === context.row.groupId && !row.deletedAt).sort((a, b) => Core.number(a.order, 0) - Core.number(b.order, 0));
-    if (rows.length < 2) return;
-    const completeRounds = Math.min(...rows.map((row) => (row.sets || []).filter((set) => set.done && !set.deletedAt).length));
-    const maxRounds = Math.max(...rows.map((row) => (row.sets || []).filter((set) => !set.deletedAt).length));
-    const nextRound = Math.min(maxRounds, completeRounds + 1);
+    const rows = supersetRows(context);
+    const rounds = Core.supersetRoundsFor(rows);
+    if (!rounds.length) {
+      existing?.remove();
+      return;
+    }
+    const completed = rounds.map((entries) => entries.every(({ set }) => set.done));
+    const completeRounds = completed.filter(Boolean).length;
+    const maxRounds = rounds.length;
+    const nextRound = completed.indexOf(false) + 1;
+    const reopenRound = completed.lastIndexOf(true) + 1;
     const key = supersetKey(context.session.id, context.row.groupId);
     const started = extension.timing.supersetStarts[key];
-    const elapsed = started && Core.number(started.round, 0) === nextRound ? Math.max(0, Math.round((Date.now() - new Date(started.at).getTime()) / 1000)) : 0;
+    const running = !!nextRound && started?.round === nextRound;
+    const elapsed = running ? Math.max(0, Math.round((Date.now() - Date.parse(started.at)) / 1000)) : 0;
     const control = existing || document.createElement("div");
     control.className = "forge112-superset-control";
     const groupIds = [...new Set((context.session.exercises || []).map((row) => row.groupId).filter(Boolean))];
     const groupIndex = Math.max(0, groupIds.indexOf(context.row.groupId));
     const groupLabel = String.fromCharCode(65 + groupIndex);
-    const markup = `<div><p class="eyebrow">Superset ${groupLabel} · ${rows.length} exercises</p><strong>${escapeHtml(rows.map((row) => row.name || (state.database.exercises || []).find((exercise) => String(exercise.id) === String(row.exerciseId))?.name || "Exercise").join(" + "))}</strong><small>${completeRounds}/${maxRounds} rounds complete · this group has its own clock</small></div><div class="forge112-superset-actions">${completeRounds < maxRounds ? `<button type="button" class="primary-button" data-forge-superset-round data-round="${nextRound}">${elapsed ? `Complete round ${nextRound} · ${formatDurationSeconds(elapsed)}` : `Start round ${nextRound}`}</button>` : '<span class="forge112-round-complete">All rounds complete</span>'}${completeRounds ? `<button type="button" class="quiet-button" data-forge-reopen-superset data-round="${completeRounds}">Reopen round ${completeRounds}</button>` : ""}</div>`;
+    const roundButton = running ? `Complete round ${nextRound}${elapsed ? ` · ${formatDurationSeconds(elapsed)}` : ""}` : `Start round ${nextRound}`;
+    const markup = `<div><p class="eyebrow">Superset ${groupLabel} · ${rows.length} exercises</p><strong>${escapeHtml(rows.map((row) => row.name || "Exercise").join(" + "))}</strong><small>${completeRounds}/${maxRounds} rounds complete · this group has its own clock</small></div><div class="forge112-superset-actions">${nextRound ? `<button type="button" class="primary-button" data-forge-superset-round data-round="${nextRound}">${roundButton}</button>` : '<span class="forge112-round-complete">All rounds complete</span>'}${reopenRound ? `<button type="button" class="quiet-button" data-forge-reopen-superset data-round="${reopenRound}">Reopen round ${reopenRound}</button>` : ""}</div>`;
     if (control.dataset.renderSignature !== markup) {
       control.innerHTML = markup;
       control.dataset.renderSignature = markup;
@@ -1305,12 +1796,11 @@
     const timeline = new Map(Core.sessionSetTimeline(context.session).map((entry) => [String(entry.setId), entry]));
     const exerciseTiming = Core.sessionExerciseDurations(context.session)[String(context.exercise.id)];
     context.panel.querySelectorAll(".set-card").forEach((card, index) => {
-      card.dataset.forgeSetIndex = String(index);
       const set = (context.row.sets || [])[index];
-      card.classList.toggle("forge112-cluster", !!set && set.type === "cluster");
+      card.classList.toggle("forge112-cluster", set?.type === "cluster" && !!set.segments?.length);
       const main = card.querySelector(".set-card-main");
       if (!set || !main) return;
-      if (set.type === "cluster") {
+      if (set.type === "cluster" && set.segments?.length) {
         const button = main.querySelector(".complete-set");
         if (button) button.setAttribute("aria-label", `${set.done ? "Reopen" : "Complete"} cluster ${index + 1} and all mini-sets`);
       }
@@ -1349,14 +1839,17 @@
       addExercise.hidden = true;
       addExercise.dataset.forgeRedundantAdd = "true";
     }
-    if (!actions.querySelector("[data-forge-copy-previous]")) {
-      const copy = document.createElement("button");
+    let copy = actions.querySelector("[data-forge-copy-previous]");
+    if (!copy) {
+      copy = document.createElement("button");
       copy.className = "quiet-button";
       copy.type = "button";
       copy.dataset.forgeCopyPrevious = "true";
-      copy.textContent = previousWorkoutRow(context.exercise.id) ? "Copy previous workout" : "No previous workout";
+      copy.textContent = "Repeat last sets";
       actions.appendChild(copy);
     }
+    const previous = previousWorkoutRow(context);
+    copy.disabled = !previous || !Core.repeatableSetEntries(context.row, previous.sets, context.exercise).length;
   }
 
   function enhanceTemplateEstimates() {
@@ -1394,6 +1887,44 @@
   }
 
   document.addEventListener("click", (event) => {
+    const swap = event.target.closest("[data-forge-swap]");
+    if (swap) { showExerciseSwap(swap); return; }
+    const equipment = event.target.closest("[data-forge-equipment]");
+    if (equipment) {
+      const parent = equipment.closest("dialog");
+      if (parent) parent.close();
+      showGymEquipment(parent?.forgeOpener || equipment);
+      return;
+    }
+    const hybrid = event.target.closest("[data-forge-hybrid]");
+    if (hybrid) { showHybridWeek(hybrid); return; }
+    const start = event.target.closest("[data-forge-start-lift]");
+    if (start) { updateTraining({ area: "view", kind: "start", id: start.dataset.forgeStartLift }); return; }
+    if (event.target.closest("[data-forge-open-plan]")) { updateTraining({ area: "view", kind: "plan" }); return; }
+    const queue = event.target.closest("[data-forge-open-queue]");
+    if (queue) {
+      showWorkoutQueue(queue);
+      return;
+    }
+    const saveTemplate = event.target.closest("[data-forge-save-template]");
+    if (saveTemplate) {
+      showSaveTemplate(saveTemplate);
+      return;
+    }
+    const fill = event.target.closest("[data-forge-apply]");
+    if (fill) {
+      const context = liveWorkoutContext();
+      if (!context) return;
+      const { plan, recommendation } = liveRecommendation(context);
+      const target = Core.liveSetTarget(context.row, recommendation, plan);
+      if (target?.canApply) editLiveWorkout(context, { ...target, kind: "apply", setId: target.id });
+      return;
+    }
+    const tools = event.target.closest("[data-forge-training-tools]");
+    if (tools) {
+      showTrainingTools(tools);
+      return;
+    }
     const copy = event.target.closest("[data-forge-copy-previous]");
     if (copy) {
       event.preventDefault();
@@ -1405,34 +1936,25 @@
     if (superset) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      handleSupersetRound(superset);
+      handleSupersetRound(superset, true);
       return;
     }
     const reopen = event.target.closest("[data-forge-reopen-superset]");
     if (reopen) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      reopenSupersetRound(reopen);
+      handleSupersetRound(reopen, false);
       return;
     }
-    const complete = event.target.closest(".set-card.forge112-cluster .complete-set");
-    if (complete) {
-      const card = complete.closest(".set-card");
-      const targetDone = !card.classList.contains("is-done");
-      const index = Core.number(card.dataset.forgeSetIndex, 0);
-      window.setTimeout(() => syncClusterSegments(index, targetDone, 0), 24);
-    }
   }, true);
 
-  document.addEventListener("click", (event) => {
-    const button = event.target.closest("button");
-    if (button && button.textContent.trim() === "Finish workout") captureFinishIntent();
-  }, true);
-
-  window.addEventListener("online", () => {
-    setSyncState("pending", "Pending upload", "Connection restored. Retrying queued workouts.");
-    processQueue(true);
+  window.addEventListener("forge:database-rendered", (event) => {
+    if (!event.detail?.settings) return;
+    state.liveDatabase = event.detail;
+    displayDatabase(event.detail);
   });
+  window.addEventListener("forge:workout-finishing", (event) => captureFinishIntent(event.detail?.sessionId));
+  window.addEventListener("online", () => processQueue());
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshDatabase(); processQueue(); } });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape" && state.open) closeOverlay(); });
   document.addEventListener("DOMContentLoaded", () => {
@@ -1440,6 +1962,13 @@
       if (event.target.closest("#forge112-inline-content, #forge112-inline-sync, #forge112-overlay")) handleOverlayClick(event);
     });
     document.addEventListener("change", (event) => {
+      const move = event.target.closest("[data-forge-week-move]");
+      const slot = event.target.closest("[data-forge-week-slot]");
+      if (move && move.value !== "") {
+        updateTraining({ area: "week", kind: "move", day: Number(move.dataset.day), slot: move.dataset.forgeWeekMove, to: Number(move.value) });
+        move.value = "";
+      }
+      if (slot) updateTraining({ area: "week", kind: "schedule", day: Number(slot.dataset.day), slot: slot.dataset.forgeWeekSlot, value: slot.value });
       if (event.target.closest("#forge112-inline-content, #forge112-inline-sync, #forge112-overlay")) handleOverlayChange(event);
     });
     document.addEventListener("input", (event) => {
@@ -1452,6 +1981,7 @@
     observer.observe(document.body, { childList: true, subtree: true });
     refreshDatabase();
     state.poll = window.setInterval(refreshDatabase, 1600);
+    window.setInterval(() => processQueue(), 15000);
     setTimeout(() => processQueue(), 1200);
     const qaView = new URLSearchParams(window.location.search).get("forge-qa");
     const qaSection = new URLSearchParams(window.location.search).get("forge-section");

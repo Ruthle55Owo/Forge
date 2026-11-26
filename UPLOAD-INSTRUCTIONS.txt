@@ -1,10 +1,10 @@
-FORGE ATHLETE OS 11.2.0 FLAT — GITHUB PAGES
+FORGE ATHLETE OS 11.5.2 FLAT - GITHUB PAGES
 
 1. Export a fresh backup from the current Forge app.
 2. Extract the ZIP.
 3. Upload every extracted file directly to the EXISTING GitHub Pages repository root.
 4. Keep the same Pages URL and keep .nojekyll.
-5. Reload, reopen the installed PWA, and confirm 11.2.0 FLAT.
+5. Reload, reopen the installed PWA, and confirm 11.5.2 FLAT.
 6. Finish one test workout and wait for Cloud confirmed.
 7. Verify that workout appears once in the existing Google Sheet.
 

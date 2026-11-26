@@ -1,5 +1,41 @@
 # Forge Athlete OS changelog
 
+## 11.5.2 — 2026-11-26
+
+- Recovered the latest valid workout save across local storage and IndexedDB.
+- Kept offline assets aligned across upgrades and handled temporary server errors.
+- Corrected hold-time targets and repeat-set availability when switching exercises.
+- Guarded deletion of logged sets and separated nearby mobile controls.
+
+## 11.5.1 — 2026-11-26
+
+- Updated the coach and queue from the live workout state.
+- Fixed partial superset updates and validated reps or seconds before completion.
+- Completed cluster mini-sets together and preserved completed clusters through restore.
+
+## 11.5.0 — 2026-11-26
+
+- Added in-workout exercise swapping with preserved logged sets and superset order.
+- Added weekly lift and run scheduling plus an optional 3 + 3 layout.
+- Added equipment profiles and per-set workout evidence for target recommendations.
+
+## 11.4.1 — 2026-11-26
+
+- Added an exercise queue to the mobile workout dock with working-set counts and superset groups.
+
+## 11.4.0 — 2026-11-26
+
+- Reworked dashboard and logger typography, contrast, touch targets, and workout progress display.
+- Added a mobile rest dock with a deadline-based timer and a shortcut to the next unfinished exercise.
+- Added workout-to-template saving and fixed starting templates with custom movements and custom rest settings.
+
+## 11.3.0 — 2026-11-26
+
+- Set-by-set weight and rep targets, equivalent prescription matching, and clear hold decisions after hard or missed sets.
+- One-tap target fill, matching-workout repeat, warm-up insertion, and a configurable kg/lb barbell plate calculator.
+- Refreshed workout coach and a 28-day training calendar.
+- Updated the PWA cache version. Database schema 11 and the Google Sheets backend protocol remain compatible.
+
 ## 11.2.0 FLAT — 10 September 2026
 
 Feature release based on Forge Athlete OS 11.1.0 FLAT.

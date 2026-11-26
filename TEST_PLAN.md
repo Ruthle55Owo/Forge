@@ -1,8 +1,8 @@
-# Forge Athlete OS 11.2.0 FLAT test plan
+# Forge Athlete OS 11.5.2 FLAT test plan
 
 ## Automated release checks
 
-Run `node verify-11.2.cjs` from the extracted package root. The dependency-free checks cover:
+Run `node verify-11.2.cjs`, `node verify-sw.cjs`, and `node validate-package.cjs` from the extracted package root. The dependency-free checks cover:
 
 - `3 × 6–10`, `2–3 × 8–12`, fixed reps, per-set reps, combined top/back-off prescriptions, invalid targets and deliberate single-rep work.
 - Double, rep, load, total-rep, top-set/back-off and manual progression.
@@ -15,13 +15,15 @@ Run `node verify-11.2.cjs` from the extracted package root. The dependency-free 
 - Evidence/data-based method selection for low-, moderate- and high-rep exercise prescriptions.
 - Plausible set intervals, accidental rapid-toggle exclusion, reopened-set exclusion, shared superset-round time and safe template-time fallback.
 - Syntax, version alignment, service-worker cache inventory, flat package layout and local asset references (release validation script).
+- Offline opening and temporary server errors, consistent shell and assets during updates, and independent caches for each installation.
+- Selection of the newest saved workout, restore rules for completed workouts, hold-time targets, and safe deletion of logged sets.
 
 ## Laptop acceptance
 
 - [ ] Export the current production JSON backup before uploading the update.
 - [ ] Upload all files to the current GitHub Pages repository root and keep the same URL.
 - [ ] Confirm existing workouts, active workout, templates, exercises, check-ins and sync settings still appear.
-- [ ] Confirm the visible build label and `version.json` report 11.2.0 FLAT.
+- [ ] Confirm the visible build label and `version.json` report 11.5.2 FLAT.
 - [ ] Open Progression → Exercise progress and inspect load, reps, volume and estimated-strength metrics.
 - [ ] Open Progression → Exercise progress, change the exercise selector twice and confirm the heading, records, chart and history update together.
 - [ ] Confirm Exercise progress, Coach and Planner replace the Overview content inside Progression without opening an overlay or hiding the main navigation.
@@ -33,7 +35,7 @@ Run `node verify-11.2.cjs` from the extracted package root. The dependency-free 
 - [ ] Confirm missing RIR/RPE prevents an automatic load increase.
 - [ ] Review plateau, recovery, weekly muscle totals and rep-range balance.
 - [ ] Open a cluster set: confirm its large weight/reps/RIR row is hidden, all mini-sets remain editable, and the large tick completes/reopens every mini-set.
-- [ ] Use Copy previous workout and confirm load, reps, effort and matching mini-set entries copy without marking any set complete.
+- [ ] Switch from an exercise with no history to one with history. Use **Repeat last sets** to fill the compatible unfinished sets, and confirm their completion state is unchanged.
 - [ ] Complete two normal sets more than 10 seconds apart, then confirm set intervals and exercise time appear. Reopen a set and confirm its timing disappears.
 - [ ] Create a superset, start its round timer, then use Complete round to tick the matching set for both exercises with one shared interval.
 - [ ] Open Plan and confirm templates with history show a personal estimated duration while retaining the original cap as explanatory text.

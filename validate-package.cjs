@@ -9,22 +9,22 @@ const version = JSON.parse(read("version.json"));
 const manifest = JSON.parse(read("manifest.json"));
 const serviceWorker = read("sw.js");
 const html = read("index.html");
-const runtime = read("0xjcz_bpnfrxn.js");
+const runtime = read("0wt75ywxvo0qo-r20.js");
 const readme = read("README.md");
 const backend = read("google-apps-script.gs");
 const addonCss = read("forge-11.2.css");
 const addonJs = read("forge-11.2.js");
 const addonCore = read("forge-11.2-core.js");
 
-assert.equal(version.version, "11.2.0");
+assert.equal(version.version, "11.5.2");
 assert.equal(version.schemaVersion, 11);
 assert.equal(version.edition, "FLAT");
-assert.equal(manifest.version, "11.2.0");
-assert.ok(version.buildId.includes("v11.2.0"));
-assert.ok(serviceWorker.includes("forge-athlete-os-v11.2.0-flat"));
-assert.ok(serviceWorker.includes("forge-athlete-os-v11.2.0-flat-r13"));
-assert.ok(runtime.includes('let p="11.2.0",h="forge-athlete-os-v11.2.0-20260910"'));
-assert.ok(html.includes('name="forge-version" content="11.2.0 FLAT"'));
+assert.equal(manifest.version, "11.5.2");
+assert.ok(version.buildId.includes("v11.5.2"));
+assert.ok(serviceWorker.includes("forge-athlete-os-v11.5.2-flat"));
+assert.ok(serviceWorker.includes("forge-athlete-os-v11.5.2-flat-r20"));
+assert.ok(runtime.includes('forge-athlete-os-v11.5.2-20261126-r20'));
+assert.ok(html.includes('name="forge-version" content="11.5.2 FLAT"'));
 assert.ok(html.indexOf("forge-11.2-core.js") < html.indexOf("forge-11.2.js"));
 assert.equal((addonCss.match(/\{/g) || []).length, (addonCss.match(/\}/g) || []).length, "Add-on CSS braces are unbalanced");
 assert.ok(addonJs.includes('id = "forge112-progression-sections"'));
@@ -41,14 +41,18 @@ assert.ok(addonCore.includes("function sessionSetTimeline("));
 assert.ok(addonCore.includes("function estimateTemplateMinutes("));
 assert.ok(addonCss.includes('[data-forge-overview-hidden="true"]'));
 assert.ok(addonCss.includes(".top-bar .profile-button"));
-assert.ok(readme.includes("Based on Forge Athlete OS 11.1.0 FLAT"));
+assert.ok(readme.includes("Based on Forge Athlete OS 11.5.1 FLAT"));
 assert.ok(runtime.includes('indexedDB.open("forge-athlete-os",1)'));
-assert.ok(runtime.includes('A("forge_fitness_tracker_v5")'));
+assert.ok(runtime.includes('"forge_fitness_tracker_v5"'));
 assert.ok(runtime.includes('schemaVersion=11'));
 assert.ok(backend.includes("function applyDelta_"));
 assert.ok(backend.includes("requestId"));
 assert.ok(backend.includes("mergeCollection_"));
 assert.ok(backend.includes("const SECRET_TOKEN = 'CHANGE_ME_TO_A_RANDOM_SECRET_PHRASE';"));
+
+assert.ok(runtime.includes("forge114-mobile-dock"));
+assert.ok(runtime.includes("useForgeRestTimer()"));
+assert.ok(runtime.includes("core.saveWorkoutTemplate"));
 
 const required = [
   ".nojekyll", "index.html", "manifest.json", "version.json", "sw.js",
